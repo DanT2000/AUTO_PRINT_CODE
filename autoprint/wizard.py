@@ -47,8 +47,9 @@ def plan_from_spec(title: str, stages: list[dict]) -> Template:
 
 
 # ---------------------------------------------------------------- что получится
-def summary(t: Template, plan: Template | None = None) -> str:
-    """Итог разбора одной строкой: этапы (по плану), заметки, код, слайды, фото, «нужно вставить»."""
+def summary(t: Template, plan: Template | None = None, slides_from: str = "") -> str:
+    """Итог разбора одной строкой: этапы (по плану), заметки, код, слайды (slides_from — из какой презентации),
+    фото, «нужно вставить»."""
     st = sum(1 for b in t.blocks if b.type == BLOCK_STAGE)
     nn = sum(1 for b in t.blocks if b.type == BLOCK_MARKDOWN)
     cc = sum(1 for b in t.blocks if b.type == BLOCK_CODE)
@@ -63,7 +64,8 @@ def summary(t: Template, plan: Template | None = None) -> str:
     parts = [head]
     if slides:
         empty = sum(1 for b in slides if not b.text)
-        parts.append(f"Слайды: {len(slides)}" + (" — подставьте из презентации." if empty else " — из материала."))
+        src = f" — из презентации «{slides_from}»." if slides_from else " — из материала."
+        parts.append(f"Слайды: {len(slides)}" + (" — подставьте из презентации." if empty else src))
     if web:
         parts.append(f"Фото по ссылкам: {len(web)} — скачаются при создании.")
     if need:
@@ -90,9 +92,10 @@ def _looks_like_answer(text: str) -> bool:
 
 
 def paste_parse(text: str, lang: str = "", plan: Template | None = None,
-                slide: Callable[[int], str | None] | None = None) -> PasteResult:
+                slide: Callable[[int], str | None] | None = None, slides_from: str = "") -> PasteResult:
     """«Вставить текст»: ответ нейросети (~~~markdown или JSON), Markdown с кодом, тетрадка Jupyter, просто код
-    (lang — язык или "" — определить). План выбран — урок по нему. ValueError — разобрать нечего."""
+    (lang — язык или "" — определить). План выбран — урок по нему. slides_from — имя презентации, из которой
+    слайды (для строки итога). ValueError — разобрать нечего."""
     from . import plans
     from .importers import parse_pasted
     src = (text or "").replace("\r\n", "\n")
@@ -106,7 +109,7 @@ def paste_parse(text: str, lang: str = "", plan: Template | None = None,
             raise ValueError(str(e)) from None
         t, kind = p.template, "ответ нейросети"
         notes += list(p.warnings)
-        line = summary(t, plan if plan is not None and t.kind != KIND_PLAN else None)
+        line = summary(t, plan if plan is not None and t.kind != KIND_PLAN else None, slides_from)
         if L.is_lesson_json(src) and t.code_blocks():
             line = f"«{t.title}» — {p.summary}"
     else:
@@ -136,11 +139,70 @@ def code_options(d, material: str = "") -> L.Options:
                      else L.DETAIL_SHORT, marks=L.is_big(material))
 
 
-def copy_prompt(what: str, opt: L.Options, *, material: str = "", plan: Template | None = None, exercises=()) -> str:
-    """«Скопировать задание» для своего чата: урок (план, тема, класс, видео зарядок — внутри) или разбор кода."""
+def copy_prompt(what: str, opt: L.Options, *, material: str = "", plan: Template | None = None, exercises=(),
+                slides=None) -> str:
+    """«Скопировать задание» для своего чата: урок (план, тема, класс, видео зарядок — внутри; slides — список
+    слайдов презентации: каждому — место) или разбор кода."""
     if what == "code":
         return L.build_prompt(material, opt)
-    return L.lesson_prompt(opt, material=material, plan=plan, exercises=exercises)
+    return L.lesson_prompt(opt, material=material, plan=plan, exercises=exercises, slides=slides or None)
+
+
+# ---------------------------------------------------------------- презентация среди материалов (1.3.3)
+def slide_source(files, explicit: str = "") -> str:
+    """Откуда картинки мест «Слайд N»: выбранная презентация, иначе первая .pptx / .pdf среди файлов материала."""
+    from .slides import DECK_EXTS
+    if explicit:
+        return str(explicit)
+    return next((str(p) for p in files or [] if Path(str(p)).suffix.lower() in DECK_EXTS), "")
+
+
+def deck_slide_maker(path: str) -> Callable[[int], str | None] | None:
+    """Картинка слайда N презентации (номер — как в PowerPoint, скрытые учтены) → ссылка на копию в данных
+    программы. PDF готовится при первом слайде: PPTX — PDF рядом или PowerPoint (до минуты) — только в фоне."""
+    if not path:
+        return None
+    state: dict = {}
+    cache: dict[int, str | None] = {}
+
+    def prepare() -> None:
+        from . import slides
+        pdf, pmap = None, {}
+        try:
+            pdf = slides.deck_pdf(path)
+            if pdf:
+                pages = slides.pdf_page_count(pdf)
+                pmap = (slides.page_map(slides.deck_slides(path), pages)[0] if path.lower().endswith(".pptx")
+                        else {i: i for i in range(1, pages + 1)})
+        except Exception as e:   # noqa: BLE001 — повреждённая презентация: места слайдов остаются, урок создаётся
+            import logging
+            logging.getLogger(__name__).warning("Слайды из %s не подставить: %s", path, e)
+        state.update(pdf=pdf, map=pmap)
+
+    def slide(n: int) -> str | None:
+        if not state:
+            prepare()
+        if n not in cache:
+            from . import materials
+            from .slides import SLIDE_WIDTH
+            from .storage import DATA_DIR, MEDIA_FOLDER, media_ref
+            page = state["map"].get(n)
+            out = materials.render_page(state["pdf"], page, DATA_DIR / MEDIA_FOLDER, width=SLIDE_WIDTH) if page else None
+            cache[n] = media_ref(out) if out else None
+        return cache[n]
+    return slide
+
+
+def slide_stub(path: str) -> Callable[[int], str | None] | None:
+    """Для предпросмотра: какие слайды в презентации есть — без PowerPoint и без картинок."""
+    if not path:
+        return None
+    try:
+        from . import slides
+        nums = {s["n"] for s in slides.deck_slides(path) if not s["hidden"]}
+    except Exception:   # noqa: BLE001 — не открылась: в итоге — «подставьте из презентации»
+        nums = set()
+    return lambda n: "slide" if n in nums else None
 
 
 @dataclass
@@ -195,9 +257,10 @@ def slide_maker(pdf: str) -> Callable[[int], str | None] | None:
 
 
 def lesson_task(settings, opt: L.Options, *, plan: Template | None = None, exercises=(), material: str = "",
-                files=(), pdf: str = "", what: str = "lesson") -> Callable:
+                files=(), pdf: str = "", what: str = "lesson", slides=None, deck: str = "") -> Callable:
     """Работа для Jobs.start: нейросеть составляет урок (what="lesson") или разбирает код (what="code").
-    → {"template", "notes", "style", "who"}. План — урок связан с ним; тема учителя — название урока."""
+    → {"template", "notes", "style", "who"}. План — урок связан с ним; тема учителя — название урока. slides — список
+    слайдов презентации для задания (каждому — место), deck — сама презентация: из неё картинки мест «Слайд N»."""
     from . import ai, plans
 
     def run(job) -> dict:
@@ -207,7 +270,7 @@ def lesson_task(settings, opt: L.Options, *, plan: Template | None = None, exerc
         else:
             send_files = tuple(files)
             source = "files" if send_files else ("next" if material.strip() else "topic")
-            system = L.lesson_instruction(opt, plan=plan, exercises=exercises, source=source)
+            system = L.lesson_instruction(opt, plan=plan, exercises=exercises, source=source, slides=slides or None)
             if material.strip():
                 user = L.material_for(material, opt)
             else:
@@ -215,7 +278,8 @@ def lesson_task(settings, opt: L.Options, *, plan: Template | None = None, exerc
         def as_text() -> tuple[str, str]:
             """Для запасной, которая файлы не читает: текст тех же файлов — в запрос."""
             whole = gather(list(send_files), material).text
-            return (L.lesson_instruction(opt, plan=plan, exercises=exercises, source="next" if whole.strip() else "topic"),
+            return (L.lesson_instruction(opt, plan=plan, exercises=exercises, source="next" if whole.strip() else "topic",
+                                         slides=slides or None),
                     L.material_for(whole, opt) if whole.strip() else user)
         extra = {"as_text": as_text} if send_files else {}
         text, who = ai.ask(settings, system, user, job.cancel_event, on_status=job.status, on_progress=job.progress,
@@ -223,7 +287,8 @@ def lesson_task(settings, opt: L.Options, *, plan: Template | None = None, exerc
         if job.cancelled:
             raise ai.Cancelled("Отменено.")
         try:
-            parsed = L.parse_lesson(text, material=material, style=opt.style, slide=slide_maker(pdf))
+            parsed = L.parse_lesson(text, material=material, style=opt.style,
+                                    slide=deck_slide_maker(deck) if deck else slide_maker(pdf))
         except L.LessonError as e:
             raise ai.AIError(f"Ответ нейросети не разобрать: {e}") from None
         t = copy.deepcopy(parsed.template)

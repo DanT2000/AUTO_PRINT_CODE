@@ -183,6 +183,210 @@ class DeckTest(NoPowerPoint):
         self.assertNotIn("с 1 по", p)
         self.assertIn("с 1 по 2", L.lesson_instruction(opt, slides=[(1, "А", ""), (2, "Б", "")]))
 
+# ================================================================ Task 2: «Новый урок» — материалы, задание, урок
+
+ANSWER = """~~~markdown
+---
+title: Функции
+---
+
+## Знакомство · 20 мин
+
+![Слайд 1](slide:1)
+
+> [!say]
+> Добрый день!
+
+## Итоги · 25 мин
+
+![Слайд 3](slide:3)
+
+> [!task]
+> Напишите функцию.
+~~~"""
+
+
+def wait(pred, timeout: float = 8) -> bool:
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        pump(30)
+    return pred()
+
+
+class WizardFilesTest(NoPowerPoint):
+    """Команды «Нового урока» без страницы: задание для своего чата, предпросмотр ответа, создание урока."""
+    app = None
+
+    @classmethod
+    def setUpClass(cls):
+        from apphelp import make_app
+        from autoprint.storage import Template
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from apphelp import stage
+        plan = Template("Пара", [stage("Начало", 10, id="p1"), stage("Работа", 35, id="p2")], id="PL", kind="plan")
+        cls.app = make_app([plan], 18994)
+
+    @classmethod
+    def tearDownClass(cls):
+        a = cls.app
+        a._quitting = True
+        a.shutdown()
+        a.window.hide()
+        pump()
+
+    def setUp(self):
+        super().setUp()
+        from autoprint import ai
+        self.app.settings.ai_provider = ""
+        self.said: list[str] = []
+        old = self.app._notify
+        self.app._notify = lambda text, *a, **kw: self.said.append(str(text))
+        self.addCleanup(setattr, self.app, "_notify", old)
+        self.assertFalse(ai.configured(self.app.settings))
+
+    def call(self, **d):
+        return self.app.commands.call(d)
+
+    def clip(self) -> str:
+        from PySide6.QtGui import QGuiApplication
+        return QGuiApplication.clipboard().text()
+
+    def new_lessons(self, before):
+        return [t for t in self.app.store.templates if t.id not in before]
+
+    def finish_job(self, r):
+        self.assertTrue(r["ok"], r)
+        jid = r["result"]["job"]
+        self.assertTrue(wait(lambda: self.app.jobs.get(jid) is not None and self.app.jobs.get(jid).done, 15))
+        self.assertEqual(self.app.jobs.get(jid).error, "")
+
+    def test_copy_prompt_text_mode_carries_slides(self):
+        """Свой чат без файлов (DeepSeek): текст слайдов и заметки — в задании, прикладывать ничего не нужно."""
+        deck = three_slides("ds", hidden=True)
+        r = self.call(cmd="copy_prompt", plan="none", topic="Функции", files=[deck], mode="text")
+        self.assertTrue(r["ok"], r)
+        p = self.clip()
+        self.assertEqual(r["result"]["chars"], len(p))
+        self.assertIn("=== Слайд 1 ===", p)
+        self.assertIn("Функции в Python", p)                         # текст слайда
+        self.assertIn("Добрый день, сегодня функции", p)             # заметки докладчика
+        self.assertIn("1. Титул", p)                                   # список слайдов: каждый — на место
+        self.assertIn("3. Итоги", p)
+        self.assertNotIn("2. Функции", p)                              # скрытый слайд — не в списке
+        self.assertNotIn("приложен к сообщению", p)
+        self.assertTrue(any("прикладывать" in s for s in self.said), self.said)
+
+    def test_copy_prompt_files_mode_names_files(self):
+        """Свой чат с файлами: в задании список слайдов, сами файлы прикладывают; имена — в подсказке."""
+        deck = three_slides("chat")
+        r = self.call(cmd="copy_prompt", plan="PL", files=[deck], mode="files")
+        self.assertTrue(r["ok"], r)
+        p = self.clip()
+        self.assertNotIn("=== Слайд", p)
+        self.assertIn("приложен к сообщению", p)
+        self.assertIn("1. Титул", p)
+        self.assertIn("Заметки: Скажи: Добрый день", p)
+        self.assertIn("chat.pptx", " ".join(self.said))
+
+    def test_copy_prompt_book_pdf_is_material_not_slides(self):
+        book = make_pdf(TMP / "metod.pdf", ["Глава 1. Функции", "Глава 2. Аргументы"])
+        self.call(cmd="copy_prompt", plan="none", files=[book], mode="text")
+        p = self.clip()
+        self.assertIn("Глава 2. Аргументы", p)
+        self.assertNotIn("СЛАЙДЫ:", p)
+
+    def test_paste_preview_with_deck_no_powerpoint_on_preview(self):
+        from autoprint import slides
+        calls = []
+        slides.export_pdf = lambda p: calls.append(p)
+        r = self.call(cmd="paste_preview", plan="none", text=ANSWER, files=[three_slides("pv")])
+        self.assertTrue(r["ok"], r)
+        res = r["result"]
+        self.assertTrue(res["ok"], res)
+        self.assertIn("из презентации «pv»", res["summary"])
+        self.assertFalse(res["slides_empty"])
+        self.assertEqual(calls, [])                                    # PowerPoint — только при создании, в фоне
+
+    def test_create_from_chat_answer_fills_slides_in_background(self):
+        import threading
+        from autoprint import slides
+        deck = three_slides("bg", hidden=True)
+        pdf = make_pdf(TMP / "bg-export.pdf", ["Титул", "Итоги"], landscape=True)   # скрытый слайд PowerPoint не сохранил
+        threads = []
+        slides.export_pdf = lambda p: (threads.append(threading.current_thread()), pdf)[1]
+        before = {t.id for t in self.app.store.templates}
+        self.finish_job(self.call(cmd="wizard_create", source="paste", plan="none", topic="Функции", text=ANSWER,
+                                  files=[deck]))
+        self.assertTrue(threads and threads[0] is not threading.main_thread())
+        (t,) = self.new_lessons(before)
+        imgs = {b.slide: b.text for b in t.blocks if b.type == BLOCK_IMAGE}
+        self.assertEqual(sorted(imgs), [1, 3])
+        self.assertTrue(imgs[1] and imgs[3] and imgs[1] != imgs[3])
+        self.assertEqual(t.title, "Функции")
+        self.app.delete_lesson(t)
+
+    def test_create_from_chat_bad_answer_errors_at_once(self):
+        with self.assertRaises(ValueError):                           # страница покажет причину сразу, без работы в фоне
+            self.call(cmd="wizard_create", source="paste", plan="none", text="   ", files=[three_slides("bad")])
+        self.assertEqual([j for j in self.app.jobs.items if not j.done], [])
+
+    def test_create_without_ai_from_deck(self):
+        """«Без нейросети» с презентацией: урок из неё как есть; с планом — этапы плана, слайды в первом этапе."""
+        deck = three_slides("asis")
+        make_pdf(TMP / "asis.pdf", ["Титул", "Функции", "Итоги"], landscape=True)
+        self.app.settings.lesson_minutes = 60
+        before = {t.id for t in self.app.store.templates}
+        self.finish_job(self.call(cmd="wizard_create", source="manual", plan="none", files=[deck]))
+        (t,) = self.new_lessons(before)
+        self.assertEqual(t.title, "asis")
+        self.assertEqual([(b.title, b.minutes) for b in t.blocks if b.type == BLOCK_STAGE][:1], [("Презентация", 50)])
+        self.assertEqual([b.slide for b in t.blocks if b.type == BLOCK_IMAGE], [1, 2, 3])
+        self.app.delete_lesson(t)
+        before = {t.id for t in self.app.store.templates}
+        self.finish_job(self.call(cmd="wizard_create", source="manual", plan="PL", topic="Функции", files=[deck]))
+        (t,) = self.new_lessons(before)
+        self.assertEqual((t.title, t.plan_id), ("Функции", "PL"))
+        self.assertEqual([b.title for b in t.blocks if b.type == BLOCK_STAGE][:2], ["Начало", "Работа"])
+        self.app.delete_lesson(t)
+
+    def test_create_without_ai_no_files_as_before(self):
+        before = {t.id for t in self.app.store.templates}
+        r = self.call(cmd="wizard_create", source="manual", plan="PL", topic="Пусто")
+        self.assertTrue(r["ok"] and r["result"].get("lesson"), r)
+        (t,) = self.new_lessons(before)
+        self.app.delete_lesson(t)
+
+    def test_ai_with_deck_lists_slides_and_fills_them(self):
+        from autoprint import ai, slides
+        s = self.app.settings
+        s.ai_provider = "custom"
+        s.ai_urls["custom"] = "http://127.0.0.1:9"
+        s.ai_models["custom"] = "m"
+        seen = []
+
+        def fake(settings, system, user, cancel=None, on_status=None, on_progress=None, files=(), **kw):
+            seen.append((system, user))
+            return ANSWER, "Своё"
+        old = ai.ask
+        ai.ask = fake
+        self.addCleanup(setattr, ai, "ask", old)
+        deck = three_slides("aideck")
+        pdf = make_pdf(TMP / "aideck-export.pdf", ["Титул", "Функции", "Итоги"], landscape=True)
+        slides.export_pdf = lambda p: pdf
+        before = {t.id for t in self.app.store.templates}
+        self.finish_job(self.call(cmd="wizard_create", source="ai", plan="none", topic="Функции", files=[deck]))
+        system, user = seen[0]
+        self.assertIn("СЛАЙДЫ:", system)
+        self.assertIn("3. Итоги", system)
+        self.assertIn("=== Слайд 2 ===", user)                       # текст презентации — нейросети
+        (t,) = self.new_lessons(before)
+        self.assertTrue(all(b.text for b in t.blocks if b.type == BLOCK_IMAGE))
+        self.app.delete_lesson(t)
+
+
 MEASURE = r"""(() => {
   const m = document.querySelector('body > .menu');
   if (!m) return null;

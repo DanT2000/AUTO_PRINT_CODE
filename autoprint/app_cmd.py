@@ -233,44 +233,56 @@ class AppCommands(QObject):
         self.app.publish_now()
         return {"provider": p.name}
 
-    def call_copy_prompt(self, d: dict) -> bool:
-        """«Скопировать задание»: урок (план, тема, класс, видео зарядок) или разбор кода — в буфер обмена."""
+    @staticmethod
+    def _files(d: dict) -> list[str]:
+        return [str(p) for p in (d.get("files") or []) if str(p)][:20]
+
+    def call_copy_prompt(self, d: dict) -> dict:
+        """«Скопировать задание» — в буфер обмена: урок (план, тема, класс, видео зарядок; презентация среди файлов —
+        список слайдов, каждому место) или разбор кода. mode "text" — свой чат без файлов (DeepSeek): текст файлов —
+        в задании; "files" — файлы прикладывают в чате сами. → {chars, notes}."""
         from PySide6.QtGui import QGuiApplication
-        from . import wizard
+        from . import slides, wizard
         plan = self._wizard_plan(d)
         self._remember_wizard(d, plan)
+        files = self._files(d)
+        text_mode = d.get("mode") == "text"
         material = str(d.get("material") or "")
+        notes: list[str] = []
+        if text_mode and files:
+            m = wizard.gather(files, material)
+            material, notes = m.text, m.notes
         if d.get("what") == "code":
             text = wizard.copy_prompt("code", wizard.code_options(d.get("code") or {}, material), material=material)
         else:
             text = wizard.copy_prompt("lesson", self._lesson_options(d, plan), material=material, plan=plan,
-                                      exercises=self.app.exercise_titles(plan))
+                                      exercises=self.app.exercise_titles(plan),
+                                      slides=slides.prompt_slides(wizard.slide_source(files), notes=not text_mode))
         QGuiApplication.clipboard().setText(text)
-        self.app._notify("Задание скопировано: вставьте его в свой чат (ChatGPT, GigaChat, DeepSeek…) вместе с "
-                         "методичкой, а ответ — в поле ниже.", quiet=True)
-        return True
+        names = ", ".join(Path(p).name for p in files)
+        if text_mode and files:
+            msg = (f"Задание скопировано вместе с текстом файлов ({len(text):,} знаков) — прикладывать ничего не нужно. "
+                   "Вставьте его в свой чат, ответ — в поле ниже.").replace(",", " ")
+        elif files:
+            msg = f"Задание скопировано. Вставьте его в свой чат и приложите файлы: {names}. Ответ чата — в поле ниже."
+        else:
+            msg = "Задание скопировано: вставьте его в свой чат (ChatGPT, GigaChat, DeepSeek…), ответ — в поле ниже."
+        self.app._notify(" ".join([msg] + notes), quiet=True)
+        return {"chars": len(text), "notes": notes}
 
     def call_paste_preview(self, d: dict) -> dict:
-        """Что получится из вставленного: одна строка итога и замечания."""
+        """Что получится из вставленного: одна строка итога и замечания. Слайды презентации — без PowerPoint и без
+        картинок (только какие номера есть): картинки — при создании урока, в фоне."""
         from . import wizard
         plan = self._wizard_plan(d)
+        src = wizard.slide_source(self._files(d), str(d.get("slides") or ""))
         try:
             r = wizard.paste_parse(str(d.get("text") or ""), str(d.get("lang") or ""), plan=plan,
-                                   slide=wizard.slide_maker(self._slides_pdf(d)))
+                                   slide=wizard.slide_stub(src), slides_from=Path(src).stem if src else "")
         except ValueError as e:
             return {"ok": False, "summary": str(e)}
         empty = any(b.type == "image" and b.slide and not (b.text or "").strip() for b in r.template.blocks)
         return {"ok": True, "kind": r.kind, "summary": r.summary, "notes": r.notes, "slides_empty": empty}
-
-    def _slides_pdf(self, d: dict) -> str:
-        """Презентация для мест «Слайд N» (pdf; pptx — PowerPoint сохраняет PDF)."""
-        path = str(d.get("slides") or "")
-        if not path:
-            return ""
-        if path.lower().endswith(".pptx"):
-            from . import slides
-            return slides.export_pdf(path) or ""
-        return path
 
     def call_clipboard_text(self, _d: dict) -> str:
         from PySide6.QtGui import QGuiApplication
@@ -283,7 +295,11 @@ class AppCommands(QObject):
         self._remember_wizard(d, plan)
         topic = str(d.get("topic") or "").strip()
         source = str(d.get("source") or "manual")
+        files = self._files(d)
+        deck = wizard.slide_source(files, str(d.get("slides") or "") if source == "paste" else "")
         if source == "manual":
+            if deck:
+                return {"job": self._deck_lesson(deck, plan, topic)}
             if plan is not None:
                 t = self.app.store.insert(plans.new_topic(plan, topic or "Новый урок"))
             else:
@@ -292,20 +308,33 @@ class AppCommands(QObject):
             self.app.open_lesson(t.id, ask=False)
             return {"lesson": t.id}
         if source == "paste":
-            r = wizard.paste_parse(str(d.get("text") or ""), str(d.get("lang") or ""), plan=plan,
-                                   slide=wizard.slide_maker(self._slides_pdf(d)))
-            if topic and r.kind == "ответ нейросети":
-                r.template.title = topic
-            style = (wizard.code_options(d.get("code") or {}).style if d.get("what") == "code" else r.style)
-            job = self.app.add_new_lesson(r.template, r.notes, style)
-            return {"job": job} if job else {"lesson": r.template.id}
+            text, lang = str(d.get("text") or ""), str(d.get("lang") or "")
+            style = wizard.code_options(d.get("code") or {}).style if d.get("what") == "code" else None
+
+            def make(r) -> str:
+                if topic and r.kind == "ответ нейросети":
+                    r.template.title = topic
+                return self.app.add_new_lesson(r.template, r.notes, style if style is not None else r.style)
+            if not deck:
+                r = wizard.paste_parse(text, lang, plan=plan)
+                job = make(r)
+                return {"job": job} if job else {"lesson": r.template.id}
+            first = wizard.paste_parse(text, lang, plan=plan, slide=wizard.slide_stub(deck))   # ошибка — сразу
+            if not any(b.type == "image" and b.slide for b in first.template.blocks):
+                job = make(wizard.paste_parse(text, lang, plan=plan))
+                return {"job": job} if job else {"lesson": first.template.id}
+
+            def work(job):
+                job.progress("slides", 0, Path(deck).name)
+                return wizard.paste_parse(text, lang, plan=plan, slide=wizard.deck_slide_maker(deck))
+            return {"job": self.app.jobs.start("slides", work, make, f"Слайды к уроку «{topic or first.template.title}»")}
         if source != "ai":
             raise ValueError("неизвестный способ")
         if not ai.configured(self.app.settings):
             raise ValueError("Нейросеть не подключена — подключите её или «Скопировать задание» для своего чата")
         c = ai.config(self.app.settings)
         what = "code" if d.get("what") == "code" else "lesson"
-        m = wizard.gather(list(d.get("files") or []), str(d.get("material") or ""),
+        m = wizard.gather(files, str(d.get("material") or ""),
                           agent=c is not None and c.provider.kind == "cli" and what == "lesson")
         if what == "code":
             if not m.text.strip():
@@ -315,8 +344,10 @@ class AppCommands(QObject):
             title = "Разбор кода" + (f" «{topic}»" if topic else "")
         else:
             opt = self._lesson_options(d, plan)
+            from . import slides
             fn = wizard.lesson_task(self.app.settings, opt, plan=plan, exercises=self.app.exercise_titles(plan),
-                                    material=m.text, files=m.files, pdf=m.pdf)
+                                    material=m.text, files=m.files, pdf=m.pdf,
+                                    slides=slides.prompt_slides(deck, notes=False), deck=deck)
             title = f"Урок «{topic}»" if topic else "Новый урок"
         notes = list(m.notes)
 
@@ -326,6 +357,26 @@ class AppCommands(QObject):
                 t.title = topic
             self.app.add_new_lesson(t, notes + list(res.get("notes") or []), res.get("style") or "")
         return {"job": self.app.jobs.start("ai", fn, done, title)}
+
+    def _deck_lesson(self, deck: str, plan, topic: str) -> str:
+        """«Без нейросети» с презентацией: урок из неё как есть (как импорт) — в фоне (PowerPoint до минуты). План
+        выбран — этапы плана, слайды встают в них, как при привязке. → id работы."""
+        from . import plans, slides
+        minutes = self.app.settings.lesson_minutes
+
+        def work(job):
+            job.progress("slides", 0, Path(deck).name)
+            if deck.lower().endswith(".pptx"):
+                t, warns, _need = slides.from_pptx(deck, minutes=minutes)
+            else:
+                t, warns = slides.from_pdf(deck, minutes=minutes), []
+            if topic:
+                t.title = topic
+            if plan is not None:
+                warns = plans.link_topic(t, plan) + warns
+            return t, warns
+        return self.app.jobs.start("slides", work, lambda r: self.app.add_new_lesson(r[0], r[1]),
+                                   f"Урок из «{Path(deck).name}»")
 
     # ------------------------------------------------------------ «Настройки» (Task 14)
     def call_set(self, d: dict) -> dict:
