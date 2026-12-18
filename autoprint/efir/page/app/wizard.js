@@ -199,7 +199,7 @@ function whoLine(onUse) {
   if (cli.claude) { const b = btn("Использовать Claude Code (по подписке)", { size: "sm", onClick: () => onUse("claude") }); b.id = "useClaude"; box.append(b); }
   if (cli.codex) { const b = btn("Использовать Codex (по подписке)", { size: "sm", onClick: () => onUse("codex") }); b.id = "useCodex"; box.append(b); }
   if (!cli.claude && !cli.codex) { const b = btn("Подключить нейросеть…", { size: "sm", onClick: () => go("#/settings/ai") }); b.id = "connectAi"; box.append(b); }
-  box.append(h("span", { class: "meta" }, "Или «Скопировать задание» — для своего чата."));
+  box.append(h("span", { class: "meta" }, "Или выберите «Свой чат» — ChatGPT, DeepSeek и другие."));
   return box;
 }
 
@@ -255,9 +255,13 @@ function step2(box, planId) {
     try { addFiles(await call({ cmd: "pick_files", purpose: "material", multi: true })); } catch (e) { fail(e); }
   } });
   pick.id = "pickMaterial";
-  const mat = h("textarea", { id: "material", class: "ta mono", rows: "3", placeholder: "…или вставьте сюда текст методички или код" });
+  const mat = h("textarea", { id: "material", class: "ta mono", rows: "4", placeholder: "Текст методички или код" });
   mat.value = W.material;
+  mat.hidden = !W.material;
   mat.addEventListener("input", () => { W.material = mat.value; });
+  const matBtn = h("button", { class: "linkbtn", type: "button", id: "showMaterial" }, "Вставить текст вместо файла");
+  matBtn.hidden = !mat.hidden;
+  matBtn.addEventListener("click", () => { mat.hidden = false; matBtn.hidden = true; mat.focus(); });
   const codeBox = h("div", { class: "codeopts", hidden: W.what !== "code" });
   const cs = seg(CODE_STYLES, W.code.style, (v) => { W.code.style = v; }, { label: "Как разобрать код" });
   cs.id = "codeStyle";
@@ -266,10 +270,11 @@ function step2(box, planId) {
     toggle("Пояснения для учеников", W.code.explain, (v) => { W.code.explain = v; }),
     toggle("Не менять код — только комментарии и разметка", W.code.keep, (v) => { W.code.keep = v; }),
     seg([{ value: "short", label: "Коротко" }, { value: "full", label: "Подробно" }], W.code.detail, (v) => { W.code.detail = v; }, { label: "Комментарии" }));
-  const what = seg([{ value: "lesson", label: "Методичка или презентация — урок по этапам" }, { value: "code", label: "Код — разобрать для набора" }],
-    W.what, (v) => { W.what = v; codeBox.hidden = v !== "code"; }, { cls: "vseg", label: "Что это" });
+  const what = seg([{ value: "lesson", label: "Урок по этапам" }, { value: "code", label: "Код — разобрать для набора" }],
+    W.what, (v) => { W.what = v; codeBox.hidden = v !== "code"; }, { label: "Что это" });
   what.id = "what";
-  const forAi = h("div", { class: "wmat-ai" }, mat, field("Что это", what), codeBox);     // без нейросети — не нужно
+  const forAi = h("div", { class: "wmat-ai" },                // без нейросети — не нужно
+    h("div", { class: "wline" }, h("span", { class: "meta" }, "Что это:"), what, h("span", { class: "spacer" }), matBtn), mat, codeBox);
   drawFiles();
   const matBox = h("div", { class: "wmat" },
     h("div", { class: "mdrop" }, icon("upload"), h("div", { class: "mtext" }, h("b", null, "Презентация и материалы — необязательно"),
@@ -318,7 +323,7 @@ function step2(box, planId) {
     copy.id = "copyTask";
     const names = W.files.map(name).join(", ");
     const send = textOnly
-      ? (W.files.length ? "Вставьте его в чат — текст файлов уже внутри, прикладывать ничего не нужно"
+      ? (W.files.length ? "Вставьте его в чат — прикладывать ничего не нужно"
         : "Вставьте его в чат; материал — текстом в поле выше или прямо в чате")
       : (W.files.length ? h("span", null, "Вставьте его в чат и приложите файлы: ", h("b", null, names))
         : "Вставьте его в чат и приложите методичку или презентацию — или урок будет по теме");
@@ -356,7 +361,7 @@ function step2(box, planId) {
           + (textOnly && W.files.length ? " и текст файлов" : "") + " уже внутри"), copy, copied),
         h("li", null, send),
         h("li", null, "Ответ чата вставьте сюда" + (deck ? " — слайды из «" + name(deck) + "» встанут сами" : ""))),
-      ta, h("div", { class: "wrow" }, clip, lang, slidesBtn), sum);
+      ta, h("div", { class: "wline" }, clip, lang, slidesBtn), sum);
   }
   function manualPanel() {
     const deck = deckOf();
