@@ -251,6 +251,23 @@ def notes_blocks(text: str) -> list[Block]:
     return out
 
 
+def page_map(slides: list[dict], pages: int) -> tuple[dict[int, int], list[int], list[str]]:
+    """Номер слайда (как в PowerPoint) → страница PDF (с 1). Скрытые слайды PowerPoint в PDF не сохраняет — их
+    пропускаем. → (карта, номера пропущенных скрытых слайдов, замечания). pages = 0 — PDF нет: карты нет."""
+    visible = [s for s in slides if not s["hidden"]]
+    hidden = [s["n"] for s in slides if s["hidden"]]
+    if not pages:
+        return {}, hidden, []
+    if pages == len(slides) and hidden:                  # скрытые в PDF есть — по порядку все
+        return {s["n"]: i + 1 for i, s in enumerate(slides)}, [], []
+    if pages == len(visible):
+        warns = ["Скрытые слайды " + ", ".join(map(str, hidden)) + " пропущены — их нет в PDF."] if hidden else []
+        return {s["n"]: i + 1 for i, s in enumerate(visible)}, hidden, warns
+    return ({s["n"]: i + 1 for i, s in enumerate(slides) if i < pages}, [],
+            [f"Страниц в PDF: {pages}, слайдов в презентации: {len(slides)} — картинки разложены по порядку; "
+             "проверьте последние слайды."])
+
+
 def _split_minutes(total: int, weights: list[int]) -> list[int]:
     s = sum(weights) or 1
     mins = [max(1, round(total * w / s)) for w in weights]
@@ -274,23 +291,10 @@ def from_pptx(path: str, pdf: str | None = None, minutes: int = DEFAULT_MINUTES,
             pdf = export_pdf(path)
     need_pdf = pdf is None
     pages = pdf_pages(pdf) if pdf else []
-    visible = [s for s in slides if not s["hidden"]]
-    hidden = [s for s in slides if s["hidden"]]
-    images: dict[int, str] = {}
-    if pages:
-        if len(pages) == len(slides) and hidden:
-            images = {s["n"]: pages[i][0] for i, s in enumerate(slides)}
-            hidden = []
-        elif len(pages) == len(visible):
-            images = {s["n"]: pages[i][0] for i, s in enumerate(visible)}
-            if hidden:
-                warns.append("Скрытые слайды " + ", ".join(str(s["n"]) for s in hidden) + " пропущены — их нет в PDF.")
-        else:
-            images = {s["n"]: pages[i][0] for i, s in enumerate(slides) if i < len(pages)}
-            warns.append(f"Страниц в PDF: {len(pages)}, слайдов в презентации: {len(slides)} — картинки разложены по "
-                         "порядку; проверьте последние слайды.")
-            hidden = []
-    use = [s for s in slides if s not in hidden]
+    pmap, dropped, more = page_map(slides, len(pages))
+    images = {n: pages[p - 1][0] for n, p in pmap.items()}
+    warns += more
+    use = [s for s in slides if s["n"] not in dropped]
     # этапы: разделы PowerPoint, иначе один «Презентация»
     groups = [(name, [s for s in use if s["n"] in nums]) for name, nums in sections] if sections else []
     groups = [(n, g) for n, g in groups if g] or [("Презентация", use)]
@@ -315,6 +319,88 @@ def from_pptx(path: str, pdf: str | None = None, minutes: int = DEFAULT_MINUTES,
         warns.append("Картинок слайдов нет: сохраните презентацию как PDF (Файл → Сохранить как → PDF) и выберите "
                      "оба файла — заметки возьмём из PPTX.")
     return Template(Path(path).stem, blocks), warns, need_pdf
+
+
+# ---------------------------------------------------------------- презентация как набор слайдов (1.3.3)
+
+DECK_EXTS = (".pptx", ".pdf")
+
+
+def pdf_page_count(pdf: str) -> int:
+    doc = materials._open_pdf(pdf)
+    try:
+        return doc.pageCount()
+    finally:
+        doc.close()
+
+
+def is_deck(path: str) -> bool:
+    """Презентация ли это: .pptx — да; PDF — если страницы альбомные (книжный PDF — методичка, не слайды)."""
+    ext = Path(path or "").suffix.lower()
+    if ext == ".pptx":
+        return Path(path).is_file()
+    if ext != ".pdf" or not Path(path).is_file():
+        return False
+    try:
+        doc = materials._open_pdf(path)
+    except ValueError:
+        return False
+    try:
+        if doc.pageCount() < 1:
+            return False
+        size = doc.pagePointSize(0)
+        return size.width() > size.height()
+    finally:
+        doc.close()
+
+
+def deck_slides(path: str) -> list[dict]:
+    """Слайды презентации по порядку показа: [{n, title, text, notes, hidden}] (PDF — страницы, подпись — первая
+    строка текста)."""
+    if path.lower().endswith(".pptx"):
+        return pptx_info(path)[0]
+    doc = materials._open_pdf(path)
+    try:
+        texts = [doc.getAllText(i).text() for i in range(doc.pageCount())]
+    finally:
+        doc.close()
+    return [{"n": i, "id": "", "title": _first_line(t), "text": (t or "").strip(), "notes": "", "hidden": False}
+            for i, t in enumerate(texts, start=1)]
+
+
+def deck_pdf(path: str, export: bool = True) -> str | None:
+    """PDF презентации — для картинок слайдов: PDF — он сам; PPTX — PDF рядом с тем же именем, иначе сохранить
+    через PowerPoint (export; до минуты — только в фоне). None — не получилось."""
+    if path.lower().endswith(".pdf"):
+        return path
+    near = Path(path).with_suffix(".pdf")
+    if near.is_file():
+        return str(near)
+    return export_pdf(path) if export else None
+
+
+def deck_blocks(path: str, pdf: str | None = None, export: bool = True) -> tuple[list[Block], list[str]]:
+    """«+ → Презентация…»: все слайды картинками, под каждым — заметки докладчика плашками; этапов нет (этапы урока
+    остаются как есть). → (блоки, замечания)."""
+    if path.lower().endswith(".pptx"):
+        if pdf is None:
+            pdf = deck_pdf(path, export=export)
+        t, warns, need = from_pptx(path, pdf=pdf, export=False)
+        if need:
+            warns = [w for w in warns if not w.startswith("Картинок слайдов нет")]
+            warns.append("Картинок слайдов нет: PowerPoint не сохранил презентацию в PDF. Сохраните её как PDF рядом, "
+                         "с тем же именем, и добавьте ещё раз — или подставьте слайды потом (меню урока «⋯»).")
+    else:
+        t, warns = from_pdf(path), []
+    return [b for b in t.blocks if b.type != BLOCK_STAGE], warns
+
+
+def prompt_slides(path: str, notes: bool = True) -> list[tuple[int, str, str]]:
+    """Список слайдов для задания нейросети: [(номер, заголовок, заметки)] видимых слайдов. Не презентация (PDF-
+    методичка, другой файл) — []."""
+    if not path or not is_deck(path):
+        return []
+    return [(s["n"], s["title"], s["notes"] if notes else "") for s in deck_slides(path) if not s["hidden"]]
 
 
 # ---------------------------------------------------------------- ответ своего чата → урок по слайдам
