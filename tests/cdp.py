@@ -147,12 +147,15 @@ class Edge:
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         port_file = Path(e.tmp) / "DevToolsActivePort"
         end = time.time() + 20
-        while time.time() < end and not port_file.exists():
-            time.sleep(0.05)
-        if not port_file.exists():
+        port = 0
+        while time.time() < end and not port:
+            try:
+                port = int(port_file.read_text().split()[0])
+            except (OSError, ValueError, IndexError):   # файла ещё нет, Edge его пишет (занят) или он пуст
+                time.sleep(0.05)
+        if not port:
             e.close()
             raise RuntimeError("Edge не открыл протокол отладки")
-        port = int(port_file.read_text().split()[0])
         target = None
         while time.time() < end and target is None:
             try:
