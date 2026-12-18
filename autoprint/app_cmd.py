@@ -258,7 +258,8 @@ class AppCommands(QObject):
         else:
             text = wizard.copy_prompt("lesson", self._lesson_options(d, plan), material=material, plan=plan,
                                       exercises=self.app.exercise_titles(plan),
-                                      slides=slides.prompt_slides(wizard.slide_source(files), notes=not text_mode))
+                                      slides=slides.prompt_slides(wizard.slide_source(files, str(d.get("slides") or "")),
+                                                                notes=not text_mode))
         QGuiApplication.clipboard().setText(text)
         names = ", ".join(Path(p).name for p in files)
         if text_mode and files:
@@ -272,6 +273,12 @@ class AppCommands(QObject):
             msg = "Задание скопировано: вставьте его в свой чат (ChatGPT, GigaChat, DeepSeek…), ответ — в поле ниже."
         self.app._notify(" ".join([msg] + notes), quiet=True)
         return {"chars": len(text), "notes": notes}
+
+    def call_deck_of(self, d: dict) -> str:
+        """Какой из прикреплённых файлов — презентация (страница отмечает его и пишет имя): то же правило, что при
+        создании урока, — .pptx, потом PDF-слайды, потом методичка; slides — выбранная кнопкой."""
+        from . import wizard
+        return wizard.slide_source(self._files(d), str(d.get("slides") or ""))
 
     def call_paste_preview(self, d: dict) -> dict:
         """Что получится из вставленного: одна строка итога и замечания. Слайды презентации — без PowerPoint и без
@@ -299,7 +306,7 @@ class AppCommands(QObject):
         topic = str(d.get("topic") or "").strip()
         source = str(d.get("source") or "manual")
         files = self._files(d)
-        deck = wizard.slide_source(files, str(d.get("slides") or "") if source == "paste" else "")
+        deck = wizard.slide_source(files, str(d.get("slides") or ""))
         if source == "manual":
             if deck:
                 return {"job": self._deck_lesson(deck, plan, topic)}
@@ -1032,9 +1039,15 @@ class AppCommands(QObject):
 
         def work(job):
             job.progress("slides", 0, p.name)
-            return slides.deck_blocks(str(p))
+            try:
+                return slides.deck_blocks(str(p))
+            except Exception as e:   # noqa: BLE001 — повреждён, под паролем, не тот формат
+                log.warning("Презентация %s не открылась: %s", p, e)
+                raise ValueError(f"Слайды из «{p.name}» не добавить: файл не открылся — возможно, он повреждён "
+                                 "или защищён паролем. Откройте его в PowerPoint и сохраните заново.") from e
         return {"job": self.app.jobs.start("slides", work, lambda r: self.app.lesson.add_blocks(lid, after, r[0], r[1], p.stem),
-                                           f"Слайды «{p.stem}» в урок «{t.title}»")}
+                                           f"Слайды «{p.stem}» в урок «{t.title}»",
+                                           on_error=lambda err: err != "Отменено." and self.app._notify(err, warn=True))}
 
     def call_pick_save(self, d: dict) -> str:
         """Куда сохранить: системное окно → путь или "" (передумали)."""

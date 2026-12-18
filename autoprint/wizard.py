@@ -150,11 +150,16 @@ def copy_prompt(what: str, opt: L.Options, *, material: str = "", plan: Template
 
 # ---------------------------------------------------------------- презентация среди материалов (1.3.3)
 def slide_source(files, explicit: str = "") -> str:
-    """Откуда картинки мест «Слайд N»: выбранная презентация, иначе первая .pptx / .pdf среди файлов материала."""
-    from .slides import DECK_EXTS
+    """Какой из файлов материала — презентация (откуда картинки мест «Слайд N» и список слайдов): выбранная кнопкой,
+    иначе первая .pptx (в ней заметки докладчика), иначе PDF-слайды (альбомные страницы), иначе первый PDF —
+    методичка: «Слайд N» — её страница N, как раньше."""
+    from .slides import is_deck
     if explicit:
         return str(explicit)
-    return next((str(p) for p in files or [] if Path(str(p)).suffix.lower() in DECK_EXTS), "")
+    paths = [str(p) for p in files or []]
+    pdfs = [p for p in paths if p.lower().endswith(".pdf")]
+    return next((p for p in paths if p.lower().endswith(".pptx")), "") \
+        or next((p for p in pdfs if is_deck(p)), "") or (pdfs[0] if pdfs else "")
 
 
 def deck_slide_maker(path: str) -> Callable[[int], str | None] | None:

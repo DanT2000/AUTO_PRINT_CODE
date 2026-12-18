@@ -376,6 +376,8 @@ def deck_pdf(path: str, export: bool = True) -> str | None:
     near = Path(path).with_suffix(".pdf")
     if near.is_file():
         return str(near)
+    if not zipfile.is_zipfile(path):                  # повреждённый .pptx — PowerPoint не зовём
+        return None
     return export_pdf(path) if export else None
 
 
@@ -400,7 +402,12 @@ def prompt_slides(path: str, notes: bool = True) -> list[tuple[int, str, str]]:
     методичка, другой файл) — []."""
     if not path or not is_deck(path):
         return []
-    return [(s["n"], s["title"], s["notes"] if notes else "") for s in deck_slides(path) if not s["hidden"]]
+    try:
+        items = deck_slides(path)
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError, OSError) as e:   # повреждён: задание — без списка
+        log.warning("Слайды %s не прочитать: %s", path, e)
+        return []
+    return [(s["n"], s["title"], s["notes"] if notes else "") for s in items if not s["hidden"]]
 
 
 # ---------------------------------------------------------------- ответ своего чата → урок по слайдам

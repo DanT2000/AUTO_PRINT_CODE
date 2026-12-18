@@ -216,9 +216,10 @@ def wait(pred, timeout: float = 8) -> bool:
     return pred()
 
 
-class WizardFilesTest(NoPowerPoint):
-    """Команды «Нового урока» без страницы: задание для своего чата, предпросмотр ответа, создание урока."""
+class WizardFilesBase(NoPowerPoint):
+    """Команды «Нового урока» без страницы: своя программа (без окна на экране), сообщения — в self.said."""
     app = None
+    port = 18994
 
     @classmethod
     def setUpClass(cls):
@@ -227,7 +228,7 @@ class WizardFilesTest(NoPowerPoint):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from apphelp import stage
         plan = Template("Пара", [stage("Начало", 10, id="p1"), stage("Работа", 35, id="p2")], id="PL", kind="plan")
-        cls.app = make_app([plan], 18994)
+        cls.app = make_app([plan], cls.port)
 
     @classmethod
     def tearDownClass(cls):
@@ -262,6 +263,10 @@ class WizardFilesTest(NoPowerPoint):
         jid = r["result"]["job"]
         self.assertTrue(wait(lambda: self.app.jobs.get(jid) is not None and self.app.jobs.get(jid).done, 15))
         self.assertEqual(self.app.jobs.get(jid).error, "")
+
+
+class WizardFilesTest(WizardFilesBase):
+    """Задание для своего чата, предпросмотр ответа, создание урока."""
 
     def test_copy_prompt_text_mode_carries_slides(self):
         """Свой чат без файлов (DeepSeek): текст слайдов и заметки — в задании, прикладывать ничего не нужно."""
@@ -462,7 +467,8 @@ class PresentationInsertTest(AppPage):
 
 # ================================================================ Task 4: шаг 2 «Нового урока» в окне
 
-class WizardPageTest(AppPage):
+class WizardPageBase(AppPage):
+    """Шаг 2 «Нового урока» в окне (Edge без окна на экране): переходы, выбор файлов, поля."""
     route = "#/lessons"
     port = 18996
 
@@ -508,6 +514,8 @@ class WizardPageTest(AppPage):
         from PySide6.QtGui import QGuiApplication
         return QGuiApplication.clipboard().text()
 
+
+class WizardPageTest(WizardPageBase):
     def test_chat_without_files_copies_text_and_counts(self):
         self.step2()
         self.attach()
@@ -626,6 +634,144 @@ class InsertMenuTest(AppPage):
         self.js("document.documentElement.style.zoom = '1.25'; true")
         pump(200)
         self.check(self.open_menu())
+
+
+# ================================================================ после проверки: методичка рядом, битые файлы
+
+def broken(name: str) -> str:
+    p = TMP / name
+    p.write_bytes(b"not a presentation at all")
+    return str(p)
+
+
+class DeckChoiceTest(NoPowerPoint):
+    """Какой файл — презентация, если прикреплено несколько: .pptx, потом альбомный PDF, потом любой PDF."""
+
+    def test_slide_source_prefers_presentation(self):
+        from autoprint.wizard import slide_source
+        book = make_pdf(TMP / "src-book.pdf", ["Глава 1"])
+        wide = make_pdf(TMP / "src-wide.pdf", ["Титул"], landscape=True)
+        deck = three_slides("src")
+        self.assertEqual(slide_source([book, deck]), deck)          # методичка первой — презентация всё равно pptx
+        self.assertEqual(slide_source([book, wide]), wide)          # PDF-слайды — альбомные, методичка — нет
+        self.assertEqual(slide_source([wide, deck]), deck)          # PDF самой презентации рядом — заметки из pptx
+        self.assertEqual(slide_source([book]), book)                # одна методичка — её страницы, как раньше
+        self.assertEqual(slide_source([deck, wide], wide), wide)    # выбранная кнопкой — главнее
+        self.assertEqual(slide_source([]), "")
+
+    def test_prompt_slides_broken_file_is_empty(self):
+        from autoprint import slides
+        self.assertEqual(slides.prompt_slides(broken("broken-a.pptx")), [])
+
+
+class DeckChoiceAppTest(WizardFilesBase):
+    """Те же правила в командах «Нового урока»."""
+    port = 18990
+
+    def test_deck_of(self):
+        book = make_pdf(TMP / "do-book.pdf", ["Глава"])
+        deck = three_slides("do")
+        self.assertEqual(self.call(cmd="deck_of", files=[book, deck])["result"], deck)
+        self.assertEqual(self.call(cmd="deck_of", files=[book, deck], slides=book)["result"], book)
+        self.assertEqual(self.call(cmd="deck_of", files=[])["result"], "")
+
+    def test_without_ai_book_first_takes_pptx_with_notes(self):
+        book = make_pdf(TMP / "na-book.pdf", ["Глава 1", "Глава 2", "Глава 3", "Глава 4"])
+        deck = three_slides("na")
+        before = {t.id for t in self.app.store.templates}
+        self.finish_job(self.call(cmd="wizard_create", source="manual", plan="none", topic="Ф", files=[book, deck]))
+        (t,) = self.new_lessons(before)
+        self.assertEqual([b.slide for b in t.blocks if b.type == BLOCK_IMAGE], [1, 2, 3])
+        self.assertIn("Добрый день", " ".join(b.text for b in t.blocks if b.type == BLOCK_MARKDOWN))
+        self.app.delete_lesson(t)
+
+    def test_copy_prompt_book_first_still_lists_slides(self):
+        book = make_pdf(TMP / "cp-book.pdf", ["Глава 1"])
+        r = self.call(cmd="copy_prompt", plan="none", files=[book, three_slides("cp")], mode="files")
+        self.assertTrue(r["ok"], r)
+        self.assertIn("3. Итоги", self.clip())
+
+    def test_copy_prompt_broken_pptx_still_copies(self):
+        r = self.call(cmd="copy_prompt", plan="none", topic="Циклы", files=[broken("broken-b.pptx")], mode="text")
+        self.assertTrue(r["ok"], r)
+        self.assertIn("Циклы", self.clip())
+
+
+class DeckChoicePageTest(WizardPageBase):
+    """Шаг 2: отмечена та презентация, из которой возьмутся слайды; файл из «Подставить слайды…» — главный."""
+    port = 18989
+
+    def attach_files(self, paths):
+        for _ in range(10):                                  # мастер помнит файлы прошлого теста — убрать
+            n = self.js("document.querySelectorAll('#matFiles .mfile').length")
+            if not n:
+                break
+            self.js("document.querySelector('#matFiles .mfile button').click(); true")
+            self.assertTrue(self.wait_js(f"document.querySelectorAll('#matFiles .mfile').length < {n}"))
+        old = self.app.commands.call_pick_files
+        self.app.commands.call_pick_files = lambda d: list(paths) if d.get("purpose") == "material" else old(d)
+        self.addCleanup(setattr, self.app.commands, "call_pick_files", old)
+        self.click("#pickMaterial")
+        self.assertTrue(self.wait_js(f"document.querySelectorAll('#matFiles .mfile').length === {len(paths)}"))
+
+    def deck_chip(self):
+        return self.js("(document.querySelector('#matFiles .mfile.deck') || {}).textContent || ''")
+
+    def test_book_first_marks_pptx(self):
+        book = make_pdf(TMP / "pg-book.pdf", ["Глава 1", "Глава 2"])
+        self.step2()
+        self.attach_files([book, self.deck])
+        self.assertTrue(self.wait_js("(document.querySelector('#matFiles .mfile.deck') || {}).textContent === 'page.pptx'"),
+                        self.deck_chip())
+        self.source("manual")
+        self.assertIn("Урок из «page.pptx»", self.js("document.querySelector('#srcPanel').textContent"))
+
+    def test_picked_presentation_wins(self):
+        other = make_pdf(TMP / "pg-other.pdf", ["1", "2", "3", "4", "5"], landscape=True)
+        answer = ANSWER.replace("slide:3", "slide:5").replace("Слайд 3", "Слайд 5")
+        self.assertIn("slide:5", answer)
+        self.step2()
+        self.attach_files([self.deck])
+        self.source("chat")
+        self.set_value("#pasteText", answer)
+        self.assertTrue(self.wait_js("!document.querySelector('#pasteSlides').hidden", 6))   # слайда 5 в page.pptx нет
+        old = self.app.commands.call_pick_files
+        self.app.commands.call_pick_files = lambda d: [other] if d.get("purpose") == "presentation" else old(d)
+        self.click("#pasteSlides")
+        self.assertTrue(self.wait_js("document.querySelector('#pasteSummary').textContent.includes('из презентации «pg-other»')", 6),
+                        self.js("document.querySelector('#pasteSummary').textContent"))
+        self.assertEqual(self.deck_chip(), "pg-other.pdf")
+        self.assertTrue(self.js("document.querySelector('#pasteSlides').hidden"))
+
+
+class BrokenPresentationInsertTest(AppPage):
+    """«+ → Презентация…» с битым файлом: в уроке видно, почему слайдов нет, — по-русски."""
+    route = "#/lesson/L1"
+    port = 18997
+
+    def setUp(self):
+        from autoprint import slides
+        self.exported = []
+        old = slides.export_pdf
+        slides.export_pdf = lambda p: self.exported.append(p)          # PowerPoint по-настоящему не запускаем
+        self.addCleanup(setattr, slides, "export_pdf", old)
+
+    def test_broken_file_says_why(self):
+        said = []
+        old = self.app._notify
+        self.app._notify = lambda text, *a, **kw: said.append((str(text), kw.get("warn")))
+        self.addCleanup(setattr, self.app, "_notify", old)
+        r = self.app.commands.call({"cmd": "place_presentation", "lesson": "L1", "after": "n1",
+                                    "path": broken("Урок 5.pptx")})
+        jid = r["result"]["job"]
+        self.assertTrue(self.wait_py(lambda: self.app.jobs.get(jid).done, 15))
+        self.assertTrue(self.wait_py(lambda: bool(said), 5), "ошибка не показана")
+        text, warn = said[-1]
+        self.assertTrue(warn)
+        self.assertIn("Урок 5.pptx", text)
+        self.assertNotIn("zip", text.lower())
+        self.assertEqual(self.exported, [])                              # битый файл — PowerPoint даже не зовём
+        self.app.jobs.dismiss(jid)
 
 
 if __name__ == "__main__":
