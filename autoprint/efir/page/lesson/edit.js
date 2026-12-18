@@ -507,6 +507,7 @@ export function insertMenu(anchor, after) {
     for (const r of g.roles) items.push(note(r));
     if (g.title === "Материалы") {
       items.push({ label: "Картинка или слайд…", hint: "файл; или Ctrl+V / перетащите в ленту", on: () => pickImage(after, false) });
+      items.push({ label: "Презентация…", hint: "все слайды и заметки докладчика (pptx, pdf)", on: () => pickDeck(after) });
       items.push({ label: "Код", hint: "печатается по " + ((A.S && A.S.hotkey) || "Ctrl+F9"),
         on: () => startEditingSoon(insertBlock(after, "code")) });
     }
@@ -646,6 +647,21 @@ export async function pickImage(target, replace) {
   let paths = [];
   try { paths = await window.appCore.call({ cmd: "pick_files", purpose: "image" }); } catch (e) { toast(String(e.message || e)); return; }
   if (paths && paths.length) placeImageFile(paths[0], target, replace ? target : null);
+}
+
+// «+ → Презентация…»: все слайды и заметки докладчика — после after; готовит программа в фоне (PowerPoint — до минуты)
+export async function pickDeck(after) {
+  const lid = A.S && A.S.lesson && A.S.lesson.id;
+  if (!lid || !window.appCore) return;
+  let paths = [];
+  try { paths = await window.appCore.call({ cmd: "pick_files", purpose: "deck" }); } catch (e) { toast(String(e.message || e)); return; }
+  if (!paths || !paths.length) return;
+  try {
+    await window.appCore.call({ cmd: "place_presentation", lesson: lid, after: after || "", path: paths[0] });
+    toast("Готовлю слайды из «" + paths[0].split(/[\\/]/).pop() + "» — появятся здесь (из PowerPoint — до минуты)");
+  } catch (e) {
+    toast(String(e.message || e) || "Презентация не добавлена");
+  }
 }
 
 // куда вставить картинку из буфера: после выделенного блока, под мышью, иначе в конец видимого этапа

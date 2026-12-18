@@ -31,6 +31,7 @@ PICK = {
     "image": ("Картинка", "Картинки (*.png *.jpg *.jpeg *.gif *.webp);;Все файлы (*.*)", False),
     "video": ("Видео зарядки", "Видео (*.mp4 *.webm *.mov *.m4v);;Все файлы (*.*)", True),
     "presentation": ("Презентация — для картинок слайдов", "Презентация (*.pdf *.pptx)", False),
+    "deck": ("Презентация — все слайды в урок", "Презентация (*.pptx *.pdf)", False),
     "json": ("Файл JSON", "JSON (*.json);;Все файлы (*.*)", False),
     "font": ("Свой файл шрифта", "Шрифты (*.ttf *.otf *.woff *.woff2)", False),
     "background": ("Картинка для фона", "Картинки (*.png *.jpg *.jpeg *.gif *.webp)", False),
@@ -1012,6 +1013,26 @@ class AppCommands(QObject):
         return self.app.lesson.add_image({"lesson": str(d.get("lesson") or ""), "after": str(d.get("after") or ""),
                                           "id": str(d.get("id") or ""), "ext": ".jpg" if ext == ".jpeg" else ext,
                                           "data": p.read_bytes()})
+
+    def call_place_presentation(self, d: dict) -> dict:
+        """«+ → Презентация…»: все слайды картинками и заметки докладчика — в урок после after, в фоне (PowerPoint
+        сохраняет PDF до минуты). Этапы урока не трогаем. Во время эфира — нет. → {job}."""
+        from . import slides
+        p = Path(str(d.get("path") or ""))
+        if p.suffix.lower() not in slides.DECK_EXTS:
+            raise ValueError("Подойдёт презентация: .pptx или .pdf")
+        if not p.is_file():
+            raise ValueError(f"Файла нет: {p}")
+        t = self.app.lesson._lesson_for_edit(d.get("lesson"))
+        if self.app.efir.live_webinar() is not None:
+            raise ValueError("Идёт эфир — презентацию добавьте после него: PowerPoint сохраняет её до минуты")
+        lid, after = t.id, str(d.get("after") or "")
+
+        def work(job):
+            job.progress("slides", 0, p.name)
+            return slides.deck_blocks(str(p))
+        return {"job": self.app.jobs.start("slides", work, lambda r: self.app.lesson.add_blocks(lid, after, r[0], r[1], p.stem),
+                                           f"Слайды «{p.stem}» в урок «{t.title}»")}
 
     def call_pick_save(self, d: dict) -> str:
         """Куда сохранить: системное окно → путь или "" (передумали)."""

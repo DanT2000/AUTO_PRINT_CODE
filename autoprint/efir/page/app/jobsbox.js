@@ -11,6 +11,7 @@ function phaseText(j) {
   if (j.kind === "photos") return "скачиваю картинки" + (j.preview ? ": " + j.preview : "…");
   if (j.kind === "copy") return "копирую" + (j.preview ? ": " + j.preview : "…");
   if (j.kind === "export") return "записываю" + (j.preview ? " — " + j.preview : "…");
+  if (j.kind === "slides") return "готовлю слайды" + (j.preview ? " из «" + j.preview + "»" : "…");
   return { connect: "жду ответа", think: j.chars ? "думает — объём рассуждений " + n : "думает",
     write: "пишет — " + n + " знаков" }[j.phase] || "работает";
 }

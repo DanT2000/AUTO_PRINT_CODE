@@ -507,6 +507,21 @@ class LessonController(QObject):
         res["item"] = res["items"][bid]
         return res
 
+    def add_blocks(self, lid: str, after: str, blocks: list, notes=(), name: str = "") -> None:
+        """Готовые блоки (слайды презентации) — в урок после after; место удалили — в конец урока. Урок удалили,
+        пока готовились слайды, — сказать и ничего не делать."""
+        t = self.main.store.get(lid)
+        if t is None:
+            self.main._notify(f"Слайды «{name}» не добавлены: урок удалён.", warn=True)
+            return
+        ids = [b.id for b in t.blocks]
+        at = 0 if not after else (ids.index(after) + 1 if after in ids else len(t.blocks))
+        t.blocks[at:at] = list(blocks)
+        self._after_edit(t, [b.id for b in blocks])
+        n = sum(1 for b in blocks if b.type == "image")
+        self.main._notify(f"В урок «{t.title}» добавлено слайдов из «{name}»: {n}. " + " ".join(notes),
+                          warn=bool(notes), tray=bool(notes))
+
     # ------------------------------------------------------------ страница
     def shutdown(self) -> None:
         self._timer.stop()

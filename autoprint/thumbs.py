@@ -32,9 +32,16 @@ def _lock(key: str) -> threading.Lock:
         return _locks.setdefault(key, threading.Lock())
 
 
+_fmts: set[str] | None = None
+
+
 def _format(has_alpha: bool) -> tuple[str, str]:
-    from PySide6.QtGui import QImageWriter
-    fmts = {bytes(f).decode().lower() for f in QImageWriter.supportedImageFormats()}
+    global _fmts
+    if _fmts is None:            # один раз; .data() — bytes(QByteArray) в потоке сервера иногда падал (1.3.3)
+        from PySide6.QtGui import QImageWriter
+        with _locks_guard:
+            _fmts = {f.data().decode(errors="ignore").lower() for f in QImageWriter.supportedImageFormats()}
+    fmts = _fmts
     if "webp" in fmts:
         return "WEBP", ".webp"
     return ("PNG", ".png") if has_alpha else ("JPG", ".jpg")

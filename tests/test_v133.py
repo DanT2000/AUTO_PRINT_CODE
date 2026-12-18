@@ -387,6 +387,75 @@ class WizardFilesTest(NoPowerPoint):
         self.app.delete_lesson(t)
 
 
+# ================================================================ Task 3: «+ → Презентация…» в уроке
+
+class PresentationInsertTest(AppPage):
+    route = "#/lesson/L1"
+    port = 18995
+
+    def setUp(self):
+        from autoprint import slides
+        old = slides.export_pdf
+        self.pdf = make_pdf(TMP / "ins-export.pdf", ["Титул", "Функции", "Итоги"], landscape=True)
+        slides.export_pdf = lambda p: self.pdf
+        self.addCleanup(setattr, slides, "export_pdf", old)
+        self.assertTrue(self.wait_js("document.querySelectorAll('.insbtn').length > 1", 10))
+
+    def tearDown(self):
+        self.js("document.body.click(); true")
+        pump(100)
+        super().tearDown()
+
+    def open_menu(self, after: str):
+        self.js(f"document.body.click(); document.querySelector('.ins[data-after=\"{after}\"] .insbtn').click(); true")
+        self.assertTrue(self.wait_js("!!document.querySelector('body > .menu.insert')"))
+
+    def labels(self):
+        return self.js("[...document.querySelectorAll('body > .menu .mi .ml')].map(x => x.textContent)")
+
+    def test_menu_item_under_picture(self):
+        self.open_menu("n1")
+        ls = self.labels()
+        self.assertIn("Презентация…", ls)
+        self.assertEqual(ls.index("Презентация…"), ls.index("Картинка или слайд…") + 1)
+
+    def test_insert_whole_presentation_after_place(self):
+        deck = three_slides("ins")
+        picked = []
+        old = self.app.commands.call_pick_files
+        self.app.commands.call_pick_files = lambda d: (picked.append(d.get("purpose")), [deck])[1]
+        self.addCleanup(setattr, self.app.commands, "call_pick_files", old)
+        t = self.store.get("L1")
+        stages = [b.id for b in t.blocks if b.type == BLOCK_STAGE]
+        self.open_menu("n1")
+        self.js("[...document.querySelectorAll('body > .menu .mi')].find(b => b.textContent.includes('Презентация…')).click(); true")
+        self.assertTrue(self.wait_py(lambda: sum(1 for b in t.blocks if b.type == BLOCK_IMAGE) == 3, 15))
+        self.assertEqual(picked, ["deck"])
+        ids = [b.id for b in t.blocks]
+        types = [b.type for b in t.blocks]
+        at = ids.index("n1")
+        self.assertEqual(types[at + 1], BLOCK_IMAGE)                    # сразу после места «+»
+        self.assertEqual([b.slide for b in t.blocks if b.type == BLOCK_IMAGE], [1, 2, 3])
+        self.assertTrue(all(b.text for b in t.blocks if b.type == BLOCK_IMAGE))
+        self.assertEqual([b.id for b in t.blocks if b.type == BLOCK_STAGE], stages)   # этапы урока — как были
+        self.assertEqual(ids.index("c1"), at + 1 + 6)                    # 3 слайда + 3 заметки, код — после них
+        self.assertTrue(self.wait_js("document.querySelectorAll('#main .blk[data-id] img').length >= 3", 10))
+        for b in [b for b in t.blocks if b.type in (BLOCK_IMAGE, BLOCK_MARKDOWN) and b.id != "n1"]:
+            t.blocks.remove(b)
+        self.app.lesson._after_edit(t, [])
+
+    def test_refused_during_broadcast(self):
+        old = self.app.efir.live_webinar                                 # сам эфир не запускаем: подменяем «идёт ли»
+        self.app.efir.live_webinar = lambda: object()
+        try:
+            with self.assertRaises(ValueError):
+                self.app.commands.call({"cmd": "place_presentation", "lesson": "L1", "after": "n1",
+                                        "path": three_slides("live")})
+        finally:
+            self.app.efir.live_webinar = old
+        self.assertEqual([j for j in self.app.jobs.items if not j.done], [])
+
+
 MEASURE = r"""(() => {
   const m = document.querySelector('body > .menu');
   if (!m) return null;
