@@ -277,7 +277,11 @@ class WizardFilesTest(NoPowerPoint):
         self.assertIn("3. Итоги", p)
         self.assertNotIn("2. Функции", p)                              # скрытый слайд — не в списке
         self.assertNotIn("приложен к сообщению", p)
-        self.assertTrue(any("прикладывать" in s for s in self.said), self.said)
+        msg = next(s for s in self.said if "прикладывать" in s)
+        self.assertIn("свой чат, ответ", msg)                            # запятая в тексте — на месте
+        from autoprint.wizard import _plural
+        n = len(p)
+        self.assertIn(f"{n:,}".replace(",", "\u00a0") + " " + _plural(n, "знак", "знака", "знаков"), msg)
 
     def test_copy_prompt_files_mode_names_files(self):
         """Свой чат с файлами: в задании список слайдов, сами файлы прикладывают; имена — в подсказке."""
@@ -454,6 +458,118 @@ class PresentationInsertTest(AppPage):
         finally:
             self.app.efir.live_webinar = old
         self.assertEqual([j for j in self.app.jobs.items if not j.done], [])
+
+
+# ================================================================ Task 4: шаг 2 «Нового урока» в окне
+
+class WizardPageTest(AppPage):
+    route = "#/lessons"
+    port = 18996
+
+    def setUp(self):
+        from autoprint import app_state, slides
+        self.app.settings.ai_provider = ""
+        app_state._CLI = {"claude": False, "codex": False}
+        self.addCleanup(setattr, app_state, "_CLI", None)
+        old = slides.export_pdf
+        self.export = make_pdf(TMP / "page-export.pdf", ["Титул", "Функции", "Итоги"], landscape=True)
+        slides.export_pdf = lambda p: self.export
+        self.addCleanup(setattr, slides, "export_pdf", old)
+        self.deck = three_slides("page")
+        self.app.publish_now()
+
+    def tearDown(self):
+        for j in list(self.app.jobs.items):
+            self.app.jobs.dismiss(j.id)
+        self.js("location.hash = '#/lessons'; true")
+        pump(100)
+        super().tearDown()
+
+    def step2(self, plan="none"):
+        self.go(f"#/new/text?plan={plan}", "wizard")
+        self.assertTrue(self.wait_js("!!document.querySelector('#topic')"))
+
+    def source(self, src):
+        self.click(f".wsrc[data-src={src}]")
+        self.assertTrue(self.wait_js(f"document.querySelector('.wsrc[data-src={src}]').getAttribute('aria-pressed') === 'true'"))
+
+    def attach(self):
+        old = self.app.commands.call_pick_files
+        self.app.commands.call_pick_files = lambda d: [self.deck]
+        self.addCleanup(setattr, self.app.commands, "call_pick_files", old)
+        self.click("#pickMaterial")
+        self.assertTrue(self.wait_js("document.querySelector('#matFiles').textContent.includes('page.pptx')"))
+        self.assertTrue(self.js("!!document.querySelector('#matFiles .mfile.deck')"))
+
+    def set_value(self, sel, value):
+        self.js(f"{{ const e = document.querySelector({sel!r}); e.value = {value!r}; e.dispatchEvent(new Event('input', {{bubbles: true}})); }}")
+
+    def clip(self) -> str:
+        from PySide6.QtGui import QGuiApplication
+        return QGuiApplication.clipboard().text()
+
+    def test_chat_without_files_copies_text_and_counts(self):
+        self.step2()
+        self.attach()
+        self.source("chattext")
+        self.assertIn("прикладывать ничего не нужно", self.js("document.querySelector('#srcPanel').textContent"))
+        self.click("#copyTask")
+        self.assertTrue(self.wait_js("/Скопировано: [\\d\\s\\u00a0]+ знак/.test(document.querySelector('#copiedInfo').textContent)"))
+        self.assertIn("=== Слайд 1 ===", self.clip())
+
+    def test_chat_with_files_names_them(self):
+        self.step2()
+        self.attach()
+        self.source("chat")
+        self.assertIn("приложите файлы: page.pptx", self.js("document.querySelector('#srcPanel').textContent"))
+        self.click("#copyTask")
+        self.assertTrue(self.wait_js("document.querySelector('#copiedInfo').textContent.startsWith('Скопировано')"))
+        self.assertNotIn("=== Слайд", self.clip())
+        self.assertIn("1. Титул", self.clip())
+
+    def test_chat_answer_slides_from_deck(self):
+        self.step2()
+        self.attach()
+        self.source("chat")
+        self.set_value("#pasteText", ANSWER)
+        self.assertTrue(self.wait_js("document.querySelector('#pasteSummary').textContent.includes('из презентации «page»')", 6))
+        self.assertTrue(self.js("document.querySelector('#pasteSlides').hidden"))
+        before = {t.id for t in self.store.templates}
+        self.click("#createLesson")
+        self.assertTrue(self.wait_py(lambda: len([t for t in self.store.templates if t.id not in before]) == 1, 15))
+        t = next(t for t in self.store.templates if t.id not in before)
+        self.assertEqual([(b.slide, bool(b.text)) for b in t.blocks if b.type == BLOCK_IMAGE], [(1, True), (3, True)])
+        self.app.delete_lesson(t)
+
+    def test_without_ai_deck_as_is(self):
+        self.step2()
+        self.attach()
+        self.source("manual")
+        self.assertIn("Урок из «page.pptx»", self.js("document.querySelector('#srcPanel').textContent"))
+        self.assertTrue(self.js("document.querySelector('.wmat-ai').hidden"))     # поле текста и «Что это» — не нужны
+        before = {t.id for t in self.store.templates}
+        self.click("#createLesson")
+        self.assertTrue(self.wait_py(lambda: len([t for t in self.store.templates if t.id not in before]) == 1, 15))
+        t = next(t for t in self.store.templates if t.id not in before)
+        self.assertEqual([b.slide for b in t.blocks if b.type == BLOCK_IMAGE], [1, 2, 3])
+        self.app.delete_lesson(t)
+
+    def test_old_paste_address_opens_chat(self):
+        self.go("#/new/text?plan=none&src=paste", "wizard")
+        self.assertTrue(self.wait_js("document.querySelector('.wsrc[aria-pressed=true]') && "
+                                     "document.querySelector('.wsrc[aria-pressed=true]').dataset.src === 'chat'"))
+
+    def test_step1_dropped_deck_goes_to_step2_attached(self):
+        before = {t.id for t in self.store.templates}
+        self.go("#/new", "wizard")
+        self.assertTrue(self.wait_js("!!document.querySelector('#planCards')"))
+        self.app.drop([self.deck])
+        self.assertTrue(self.wait_js("location.hash.startsWith('#/new/text') && "
+                                     "!!document.querySelector('#matFiles') && document.querySelector('#matFiles').textContent.includes('page.pptx')"))
+        pump(300)
+        self.assertEqual([t.id for t in self.store.templates if t.id not in before], [])   # не импортирован как есть
+        self.js("document.querySelector('#matFiles .mfile button').click(); true")       # убрать — на месте пусто
+        self.assertTrue(self.wait_js("document.querySelector('#matFiles').textContent === ''"))
 
 
 MEASURE = r"""(() => {

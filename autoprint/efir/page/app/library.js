@@ -54,7 +54,7 @@ registerDrop("lessons", (files) => importFiles(files.map((f) => f.path)));
 export function answerImport(plan) {
   const wz = S.wizard || {};
   const p = plan || ((S.plans || []).some((x) => x.id === wz.plan) ? wz.plan : "none");
-  go("#/new/text?plan=" + encodeURIComponent(p) + "&src=paste");
+  go("#/new/text?plan=" + encodeURIComponent(p) + "&src=chat");
 }
 
 /** «Импорт»: файл урока или ответ нейросети — на виду, а не только перетаскиванием и Ctrl+O. */

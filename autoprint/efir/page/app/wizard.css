@@ -69,6 +69,7 @@
 .wfields.four { grid-template-columns: 2fr 1fr 150px 150px; }
 .inp.big { height: 46px; font-size: 17px; }
 .wsrcs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.wsrcs.four { grid-template-columns: repeat(2, 1fr); }     /* 1.3.3: кто напишет — 2×2, подписи читаются */
 .wsrc { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 14px 16px; text-align: left;
   border-radius: var(--r-lg); border: 1.5px solid var(--line); background: var(--panel); color: var(--text); cursor: pointer; }
 .wsrc .i { width: 22px; height: 22px; color: var(--dim); margin-bottom: 4px; }
@@ -93,9 +94,12 @@ body.dragging .mdrop { border-color: var(--accent); background: var(--accent-sof
 .who b { color: var(--text); }
 .who .i { color: var(--accent); }
 .who.off { color: var(--text); }
-.ownchat summary { cursor: pointer; color: var(--dim); font-size: 14px; }
-.ownchat[open] summary { margin-bottom: 10px; }
-.ownchat .ta { margin-top: 8px; }
+/* 1.3.3: материал — над «кто напишет», один раз для любого способа */
+.wmat, .wmat-ai { display: flex; flex-direction: column; gap: 10px; }
+.wmat-ai[hidden] { display: none; }
+.mfile.deck { background: color-mix(in srgb, var(--accent) 14%, var(--raised)); }
+.psteps li { line-height: 1.6; }
+.psteps li .btn { vertical-align: middle; margin-right: 8px; }
 .wrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .wrow select.sel { width: auto; }
 .psteps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
@@ -126,7 +130,7 @@ body.dragging .mdrop { border-color: var(--accent); background: var(--accent-sof
 .libjobs { margin-bottom: 6px; }
 
 @media (max-width: 760px) {
-  .wfields, .wfields.four, .wsrcs { grid-template-columns: 1fr; }
+  .wfields, .wfields.four, .wsrcs, .wsrcs.four { grid-template-columns: 1fr; }
   .pstage { grid-template-columns: 22px 1fr 110px; }
   .pstage .pkind, .pstage .pex, .pstage .pacts { grid-column: 2 / -1; }
 }

@@ -1,5 +1,6 @@
-"""«Новый урок» в окне: шаг 1 — план (карточки, «Без плана», «Свой план», «Уже есть файл урока?»), шаг 2 — тема и
-откуда взять текст («Составит нейросеть», «Вставить текст», «Заполню сам»), ход работы нейросети и картинок.
+"""«Новый урок» в окне: шаг 1 — план (карточки, «Без плана», «Свой план», «Уже есть файл урока?»), шаг 2 — тема,
+материалы и кто напишет текст («Нейросеть программы», «Свой чат с файлами», «Свой чат без файлов», «Без нейросети»),
+ход работы нейросети и картинок.
 
     .venv\\Scripts\\python.exe tests\\test_app_wizard.py
 """
@@ -139,8 +140,8 @@ class WizardTest(AppPage):
         self.assertEqual(self.js("[...document.querySelectorAll('.pop .menu .mi .ml')].map(x => x.textContent)"),
                          ["Файл урока…", "Ответ нейросети…"])
         self.js("[...document.querySelectorAll('.pop .menu .mi')].pop().click()")
-        self.assertTrue(self.wait_js("location.hash.startsWith('#/new/text') && !!document.querySelector('#copyTaskPaste')"))
-        self.assertEqual(self.js("document.querySelector('.wsrc[aria-pressed=true]').dataset.src"), "paste")
+        self.assertTrue(self.wait_js("location.hash.startsWith('#/new/text') && !!document.querySelector('#copyTask')"))
+        self.assertEqual(self.js("document.querySelector('.wsrc[aria-pressed=true]').dataset.src"), "chat")
         self.assertIn("Онлайн 90", self.js("document.querySelector('#planLine').textContent"))   # последний план
 
     def test_library_import_file(self):
@@ -159,15 +160,17 @@ class WizardTest(AppPage):
         self.go("#/new", "wizard")
         self.click(".wplan[data-id=P1]")
         self.click("#wizAnswer")
-        self.assertTrue(self.wait_js("location.hash.startsWith('#/new/text?plan=P1') && !!document.querySelector('#copyTaskPaste')"))
-        self.assertEqual(self.js("document.querySelector('.wsrc[aria-pressed=true]').dataset.src"), "paste")
+        self.assertTrue(self.wait_js("location.hash.startsWith('#/new/text?plan=P1') && !!document.querySelector('#copyTask')"))
+        self.assertEqual(self.js("document.querySelector('.wsrc[aria-pressed=true]').dataset.src"), "chat")
 
-    def test_own_chat_open_without_ai(self):
-        """Нейросеть не подключена — «Спросить свой чат» (задание и поле ответа) раскрыто сразу, а не спрятано."""
+    def test_four_ways_to_write(self):
+        """1.3.3: «Кто напишет текст урока?» — четыре карточки на виду; свой чат — отдельная карточка, не спрятан."""
         self.step2()
-        self.source("ai")
-        self.assertTrue(self.wait_js("!!document.querySelector('details.ownchat')"))
-        self.assertTrue(self.js("document.querySelector('details.ownchat').open"))
+        self.assertEqual(self.js("[...document.querySelectorAll('.wsrc')].map(c => c.dataset.src)"),
+                         ["ai", "chat", "chattext", "manual"])
+        self.assertIn("Кто напишет текст урока?", self.js("document.querySelector('.wh2').textContent"))
+        self.source("chattext")
+        self.assertTrue(self.wait_js("!!document.querySelector('#copyTask') && !!document.querySelector('#pasteText')"))
 
     # ---------------------------------------------------------------- шаг 2
     def test_no_plan_shows_minutes_and_break(self):
@@ -202,14 +205,14 @@ class WizardTest(AppPage):
 
     def test_paste_card_summary_line(self):
         self.step2()
-        self.source("paste")
+        self.source("chat")
         self.set_value("#pasteText", ANSWER)
         self.assertTrue(self.wait_js("document.querySelector('#pasteSummary').textContent.includes('Фото по ссылкам: 1')", 6))
         self.assertIn("по плану «Онлайн 90»", self.js("document.querySelector('#pasteSummary').textContent"))
 
     def test_paste_js_code_creates_lesson(self):
         self.step2("none")
-        self.source("paste")
+        self.source("chat")
         self.set_value("#pasteText", "function double(a) {\n  return a * 2;\n}")
         self.assertTrue(self.wait_js("document.querySelector('#pasteSummary').textContent.includes('javascript')", 6))
         before = {t.id for t in self.store.templates}
@@ -297,7 +300,7 @@ class WizardTest(AppPage):
             return ["Не скачалось: 1 — эти картинки покажутся из интернета."]
         self.patch(self.app, "fetch_images", slow)
         self.step2("none")
-        self.source("paste")
+        self.source("chat")
         self.set_value("#pasteText", ANSWER)
         self.assertTrue(self.wait_js("document.querySelector('#pasteSummary').textContent.includes('Фото')", 6))
         before = {t.id for t in self.store.templates}

@@ -1,8 +1,9 @@
 // «Новый урок» по шагам (#/new):
 //  1 — «На чём построить урок?»: карточки планов, «Без плана», «Свой план» (#/new/plan), «Уже есть файл урока?»;
-//  2 — «Тема и текст» (#/new/text?plan=…): тема, класс (без плана — минуты и перерыв) и откуда взять текст этапов:
-//      «Составит нейросеть» (по теме или по файлу; Claude Code и Codex читают сам файл), «Ответ нейросети» (ответ
-//      своего чата, Markdown, тетрадка, код), «Заполню сам».
+//  2 — «Тема и текст» (#/new/text?plan=…): тема, класс (без плана — минуты и перерыв), презентация и материалы (один
+//      раз) и кто напишет текст: «Нейросеть программы» (Claude Code и Codex читают сам файл), «Свой чат с файлами»,
+//      «Свой чат без файлов» (DeepSeek: текст файлов — в задании), «Без нейросети» (презентация как есть или пусто).
+//      Слайды прикреплённой презентации встают на места «Слайд N» сами.
 // Нейросеть и картинки работают в фоне — ход виден здесь и в «Уроках»; готовый урок открывается сам.
 "use strict";
 import { S, call, go } from "./core.js";
@@ -15,7 +16,9 @@ import { durText, plural, hm } from "../lesson/state.js";
 
 // выбранное в мастере — живёт, пока открыта программа (между шагами и после ухода на другой экран)
 const W = { plan: null, topic: "", cls: null, minutes: null, brk: null, src: "ai", files: [], material: "", what: "lesson",
-  code: null, answer: "", paste: "", lang: "", slides: "", draft: null };
+  code: null, paste: "", lang: "", draft: null };
+const DECK_RE = /\.(pptx|pdf)$/i;          // презентация (и PDF) — картинки мест «Слайд N»
+const SOURCES = ["ai", "chat", "chattext", "manual"];
 let cur = null;                     // открытый шаг: {onDrop, update}
 const fail = (e) => toast(String((e && e.message) || e), { warn: true });
 const CODE_STYLES = [{ value: "comments", label: "С комментариями" }, { value: "steps", label: "По шагам" }, { value: "parts", label: "По частям" }];
@@ -95,10 +98,18 @@ function step1(box) {
   box.append(h("div", { class: "wrap wwrap" }, stepper(1), h("h1", null, "На чём построить урок?"),
     h("p", { class: "dim lead" }, "План — этапы и минуты урока. Выберите свой обычный формат: урок будет по нему."), cards,
     h("div", { class: "wfile" }, icon("file"), h("span", null, "Импорт: уже есть урок?"), pick, answer,
-      h("span", { class: "meta" }, "файл можно и перетащить в окно (.autoprint, .pptx, .pdf, .md, .ipynb); ответ нейросети — "
-        + "по заданию программы для своего чата, с выбранным планом")),
+      h("span", { class: "meta" }, "файл урока (.autoprint, .md, .ipynb) откроется как есть; презентацию (.pptx, .pdf) перетащите "
+        + "в окно — на следующем шаге выберете, кто напишет по ней урок")),
     foot(btn("Отмена", { kind: "ghost", onClick: () => go("#/lessons") }), h("span", { class: "spacer" }), nextBtn)));
-  return { update: draw, onDrop: (paths) => importFiles(paths) };
+  return { update: draw, onDrop: (paths) => {
+    const decks = paths.filter((p) => DECK_RE.test(p));
+    const rest = paths.filter((p) => !DECK_RE.test(p));
+    if (rest.length) importFiles(rest);
+    if (!decks.length) return;
+    for (const p of decks) if (!W.files.includes(p)) W.files.push(p);
+    toast("Презентация прикреплена — выберите, кто напишет урок");
+    next();
+  } };
 }
 
 // ---------------------------------------------------------------- свой план
@@ -223,82 +234,107 @@ function step2(box, planId) {
     planLine = h("div", { id: "planLine", class: "planline" }, icon("layers", "sm"),
       h("span", null, "План «" + plan.title + "» · " + durText(total) + " · " + stagesOf(plan).length + " " + plural(stagesOf(plan).length, "этап", "этапа", "этапов")), ch);
   }
-  // ---- откуда взять текст
+  // ---- материал: презентация и файлы — один раз, для любого способа
+  const name = (p) => p.split(/[\\/]/).pop();
+  const deckOf = () => W.files.find((p) => DECK_RE.test(p)) || "";
+  const files = h("div", { id: "matFiles", class: "mfiles" });
+  function drawFiles() {
+    clear(files);
+    W.files.forEach((p, i) => files.append(h("span", { class: "mfile" + (p === deckOf() ? " deck" : "") },
+      icon(DECK_RE.test(p) ? "slide" : "file", "sm"), h("span", null, name(p)),
+      iconBtn("close", "Убрать файл", () => { W.files.splice(i, 1); filesChanged(); }, { size: "sm", kind: "ghost" }))));
+  }
+  function filesChanged() { drawFiles(); drawPanel(); }
+  const addFiles = (ps) => {                       // те же файлы ещё раз — панель не трогаем («Скопировано», ответ)
+    const fresh = (ps || []).filter((p) => p && !W.files.includes(p));
+    if (!fresh.length) return;
+    W.files.push(...fresh);
+    filesChanged();
+  };
+  const pick = btn("Выбрать файл…", { icon: "upload", size: "sm", onClick: async () => {
+    try { addFiles(await call({ cmd: "pick_files", purpose: "material", multi: true })); } catch (e) { fail(e); }
+  } });
+  pick.id = "pickMaterial";
+  const mat = h("textarea", { id: "material", class: "ta mono", rows: "3", placeholder: "…или вставьте сюда текст методички или код" });
+  mat.value = W.material;
+  mat.addEventListener("input", () => { W.material = mat.value; });
+  const codeBox = h("div", { class: "codeopts", hidden: W.what !== "code" });
+  const cs = seg(CODE_STYLES, W.code.style, (v) => { W.code.style = v; }, { label: "Как разобрать код" });
+  cs.id = "codeStyle";
+  codeBox.append(cs,
+    toggle("Краткое условие задачи", W.code.task, (v) => { W.code.task = v; }),
+    toggle("Пояснения для учеников", W.code.explain, (v) => { W.code.explain = v; }),
+    toggle("Не менять код — только комментарии и разметка", W.code.keep, (v) => { W.code.keep = v; }),
+    seg([{ value: "short", label: "Коротко" }, { value: "full", label: "Подробно" }], W.code.detail, (v) => { W.code.detail = v; }, { label: "Комментарии" }));
+  const what = seg([{ value: "lesson", label: "Методичка или презентация — урок по этапам" }, { value: "code", label: "Код — разобрать для набора" }],
+    W.what, (v) => { W.what = v; codeBox.hidden = v !== "code"; }, { cls: "vseg", label: "Что это" });
+  what.id = "what";
+  const forAi = h("div", { class: "wmat-ai" }, mat, field("Что это", what), codeBox);     // без нейросети — не нужно
+  drawFiles();
+  const matBox = h("div", { class: "wmat" },
+    h("div", { class: "mdrop" }, icon("upload"), h("div", { class: "mtext" }, h("b", null, "Презентация и материалы — необязательно"),
+      h("span", { class: "meta" }, "Перетащите презентацию, методичку или код (pptx, pdf, docx, txt, md, ipynb, py). Без материала — урок по теме.")), pick),
+    files, forAi);
+  // ---- кто напишет текст
   const SRC = [
-    { key: "ai", icon: "sparkles", title: "Составит нейросеть", sub: "по теме или по вашему файлу" },
-    { key: "paste", icon: "clipboard", title: "Ответ нейросети", sub: "задание для своего чата — здесь; или Markdown, код" },
-    { key: "manual", icon: "pencil", title: "Заполню сам", sub: "этапы из плана, внутри пусто" },
+    { key: "ai", icon: "sparkles", title: "Нейросеть программы", sub: "подключённая или Claude Code / Codex по подписке — сделает сама" },
+    { key: "chat", icon: "clipboard", title: "Свой чат с файлами", sub: "ChatGPT, Claude, Gemini: задание — здесь, файлы приложите в чате" },
+    { key: "chattext", icon: "copy", title: "Свой чат без файлов", sub: "DeepSeek, GigaChat: текст презентации и файлов — уже в задании" },
+    { key: "manual", icon: "pencil", title: "Без нейросети", sub: "презентация — слайды и заметки как есть; без неё — пустые этапы" },
   ];
-  const cards = h("div", { class: "wsrcs", role: "radiogroup", "aria-label": "Откуда взять текст этапов" });
+  const cards = h("div", { class: "wsrcs four", role: "radiogroup", "aria-label": "Кто напишет текст урока" });
   const panel = h("div", { id: "srcPanel" });
+  const pickSrc = (key) => {
+    W.src = key;
+    cards.querySelectorAll(".wsrc").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.src === key)));
+    drawPanel();
+  };
   for (const s of SRC) {
     const c = h("button", { class: "wsrc", type: "button", "data-src": s.key, "aria-pressed": String(W.src === s.key) },
       icon(s.icon), h("b", null, s.title), h("span", { class: "meta" }, s.sub));
-    c.addEventListener("click", () => { W.src = s.key; cards.querySelectorAll(".wsrc").forEach((x) => x.setAttribute("aria-pressed", String(x === c))); drawPanel(); });
+    c.addEventListener("click", () => pickSrc(s.key));
     cards.append(c);
   }
   let pasteTimer = 0, aiSig = "";
   const ctx = () => ({ plan: W.plan, topic: W.topic.trim(), cls: W.cls, minutes: W.minutes, brk: W.brk });
-  const copyTask = async (what) => {
-    try { await call({ cmd: "copy_prompt", ...ctx(), what, material: W.material, code: W.code }); } catch (e) { fail(e); }
-  };
   async function useCli(which) {
     try { await call({ cmd: "use_cli", which }); } catch (e) { fail(e); }
   }
   function aiPanel() {
-    const files = h("div", { id: "matFiles", class: "mfiles" });
-    const drawFiles = () => {
-      clear(files);
-      W.files.forEach((p, i) => files.append(h("span", { class: "mfile" }, icon("file", "sm"), h("span", null, p.split(/[\\/]/).pop()),
-        iconBtn("close", "Убрать файл", () => { W.files.splice(i, 1); drawFiles(); }, { size: "sm", kind: "ghost" }))));
-    };
-    drawFiles();
-    const pick = btn("Выбрать файл…", { icon: "upload", size: "sm", onClick: async () => {
-      let ps = [];
-      try { ps = await call({ cmd: "pick_files", purpose: "material" }); } catch (e) { fail(e); return; }
-      for (const p of ps || []) if (!W.files.includes(p)) W.files.push(p);
-      drawFiles();
-    } });
-    pick.id = "pickMaterial";
-    const mat = h("textarea", { id: "material", class: "ta mono", rows: "4", placeholder: "…или вставьте сюда текст методички или код" });
-    mat.value = W.material;
-    mat.addEventListener("input", () => { W.material = mat.value; });
-    const codeBox = h("div", { class: "codeopts", hidden: W.what !== "code" });
-    const cs = seg(CODE_STYLES, W.code.style, (v) => { W.code.style = v; }, { label: "Как разобрать код" });
-    cs.id = "codeStyle";
-    codeBox.append(cs,
-      toggle("Краткое условие задачи", W.code.task, (v) => { W.code.task = v; }),
-      toggle("Пояснения для учеников", W.code.explain, (v) => { W.code.explain = v; }),
-      toggle("Не менять код — только комментарии и разметка", W.code.keep, (v) => { W.code.keep = v; }),
-      seg([{ value: "short", label: "Коротко" }, { value: "full", label: "Подробно" }], W.code.detail, (v) => { W.code.detail = v; }, { label: "Комментарии" }));
-    const what = seg([{ value: "lesson", label: "Методичка или презентация — урок по этапам" }, { value: "code", label: "Код — разобрать для набора" }],
-      W.what, (v) => { W.what = v; codeBox.hidden = v !== "code"; }, { cls: "vseg", label: "Что это" });
-    what.id = "what";
-    const ans = h("textarea", { id: "aiAnswer", class: "ta mono", rows: "3", placeholder: "Ответ своего чата — вставьте сюда: урок соберётся из него" });
-    ans.value = W.answer;
-    ans.addEventListener("input", () => { W.answer = ans.value; });
-    const copy = btn("Скопировать задание", { icon: "copy", size: "sm", onClick: () => copyTask(W.what) });
-    copy.id = "copyTaskAi";
-    return h("div", { class: "srcpanel" },
-      h("div", { class: "mdrop" }, icon("upload"), h("div", { class: "mtext" }, h("b", null, "Материал — необязательно"),
-        h("span", { class: "meta" }, "Перетащите методичку, презентацию или код (pdf, docx, pptx, txt, md, ipynb, py). Без материала — урок по теме.")), pick),
-      files, mat, field("Что это", what), codeBox, whoLine(useCli),
-      h("details", { class: "ownchat", open: !aiState().configured }, h("summary", null, "Спросить свой чат вместо этого"),
-        h("div", { class: "wrow" }, copy, h("span", { class: "meta" }, "вставьте задание в свой чат, ответ — сюда:")), ans));
+    const deck = deckOf();
+    return h("div", { class: "srcpanel" }, whoLine(useCli),
+      deck ? h("p", { class: "meta" }, "Слайды из «" + name(deck) + "» встанут в урок сами — каждый на своё место.") : null);
   }
-  function pastePanel() {
-    const ta = h("textarea", { id: "pasteText", class: "ta mono", rows: "9", placeholder: "Ответ нейросети (блок ~~~markdown или JSON), Markdown с кодом, тетрадка Jupyter или просто код" });
+  function chatPanel(textOnly) {
+    const deck = deckOf();
+    const copied = h("span", { id: "copiedInfo", class: "meta", "aria-live": "polite" });
+    const copy = btn("Скопировать задание", { icon: "copy", size: "sm", onClick: async () => {
+      try {
+        const r = await call({ cmd: "copy_prompt", ...ctx(), what: W.what, material: W.material, code: W.code, files: W.files,
+          mode: textOnly ? "text" : "files" });
+        copied.textContent = "Скопировано" + (r && r.chars ? ": " + r.chars.toLocaleString("ru-RU") + " " + plural(r.chars, "знак", "знака", "знаков") : "");
+      } catch (e) { fail(e); }
+    } });
+    copy.id = "copyTask";
+    const names = W.files.map(name).join(", ");
+    const send = textOnly
+      ? (W.files.length ? "Вставьте его в чат — текст файлов уже внутри, прикладывать ничего не нужно"
+        : "Вставьте его в чат; материал — текстом в поле выше или прямо в чате")
+      : (W.files.length ? h("span", null, "Вставьте его в чат и приложите файлы: ", h("b", null, names))
+        : "Вставьте его в чат и приложите методичку или презентацию — или урок будет по теме");
+    const ta = h("textarea", { id: "pasteText", class: "ta mono", rows: "8",
+      placeholder: "Ответ чата целиком (блок ~~~markdown) — или Markdown с кодом, тетрадка Jupyter, просто код" });
     ta.value = W.paste;
     const sum = h("div", { id: "pasteSummary", class: "psum", "aria-live": "polite" });
     const slidesBtn = btn("Подставить слайды из презентации…", { size: "sm", icon: "slide", onClick: async () => {
-      try { const ps = await call({ cmd: "pick_files", purpose: "presentation" }); if (ps && ps.length) { W.slides = ps[0]; preview(); } } catch (e) { fail(e); }
+      try { const ps = await call({ cmd: "pick_files", purpose: "presentation" }); if (ps && ps.length) addFiles([ps[0]]); } catch (e) { fail(e); }
     } });
     slidesBtn.id = "pasteSlides";
     slidesBtn.hidden = true;
     const preview = async () => {
-      if (!W.paste.trim()) { sum.textContent = ""; slidesBtn.hidden = true; return; }
+      if (!W.paste.trim()) { clear(sum); slidesBtn.hidden = true; return; }
       try {
-        const r = await call({ cmd: "paste_preview", text: W.paste, lang: W.lang, plan: W.plan, slides: W.slides });
+        const r = await call({ cmd: "paste_preview", text: W.paste, lang: W.lang, plan: W.plan, files: W.files });
         clear(sum);
         sum.classList.toggle("bad", !r.ok);
         sum.append(h("span", null, r.summary));
@@ -313,62 +349,65 @@ function step2(box, planId) {
     clip.id = "pasteClip";
     const lang = select(LANGS, W.lang, (v) => { W.lang = v; preview(); }, { label: "Язык кода" });
     lang.id = "pasteLang";
-    const copy = btn("Скопировать задание", { icon: "copy", size: "sm", onClick: () => copyTask("lesson") });
-    copy.id = "copyTaskPaste";
     if (W.paste) setTimeout(preview, 0);
     return h("div", { class: "srcpanel" },
       h("ol", { class: "psteps" },
-        h("li", null, h("span", null, "Скопируйте задание — план, тема, класс и видео зарядок уже внутри"), copy),
-        h("li", null, "Отправьте его в любую нейросеть вместе с методичкой"),
-        h("li", null, "Вставьте ответ сюда")),
+        h("li", null, h("span", null, "Скопируйте задание — формат урока, план, тема и класс" + (deck ? ", список слайдов" : "")
+          + (textOnly && W.files.length ? " и текст файлов" : "") + " уже внутри"), copy, copied),
+        h("li", null, send),
+        h("li", null, "Ответ чата вставьте сюда" + (deck ? " — слайды из «" + name(deck) + "» встанут сами" : ""))),
       ta, h("div", { class: "wrow" }, clip, lang, slidesBtn), sum);
   }
   function manualPanel() {
-    return h("div", { class: "srcpanel" }, h("p", { class: "dim" }, plan
-      ? "Этапы — из плана «" + plan.title + "», внутри пусто: впишете сами. Заготовки плана попадут в урок."
-      : "Один этап «Начало», внутри пусто: этапы и текст добавите сами."));
+    const deck = deckOf();
+    if (!deck) {
+      return h("div", { class: "srcpanel" }, h("p", { class: "dim" }, plan
+        ? "Этапы — из плана «" + plan.title + "», внутри пусто: впишете сами. Заготовки плана попадут в урок."
+        : "Один этап «Начало», внутри пусто: этапы и текст добавите сами."));
+    }
+    return h("div", { class: "srcpanel" },
+      h("p", { class: "dim" }, "Урок из «" + name(deck) + "»: слайды по порядку, под каждым — заметки докладчика плашками («Скажи:», «Спроси:», «Задание:»…). "
+        + (plan ? "Этапы — из плана «" + plan.title + "»: слайды встанут в них по разделам PowerPoint, без разделов — в первый этап."
+          : "Разделы PowerPoint станут этапами.")),
+      W.files.length > 1 ? h("p", { class: "meta" }, "Остальные файлы без нейросети не разбираются.") : null);
   }
   function drawPanel() {
     clear(panel);
     aiSig = JSON.stringify(aiState());
-    panel.append(W.src === "paste" ? pastePanel() : W.src === "manual" ? manualPanel() : aiPanel());
+    forAi.hidden = W.src === "manual";
+    panel.append(W.src === "chat" || W.src === "chattext" ? chatPanel(W.src === "chattext") : W.src === "manual" ? manualPanel() : aiPanel());
   }
   drawPanel();
   const jobs = jobsBox("wjobs");
   jobs.el.id = "jobs";
   const create = btn("Создать урок", { kind: "primary", icon: "check", onClick: async () => {
     let d;
-    if (W.src === "manual") d = { ...ctx(), source: "manual" };
-    else if (W.src === "paste") {
-      if (!W.paste.trim()) { toast("Вставьте ответ нейросети или текст урока"); document.getElementById("pasteText")?.focus(); return; }
-      d = { ...ctx(), source: "paste", text: W.paste, lang: W.lang, slides: W.slides };
-    } else if (W.answer.trim()) d = { ...ctx(), source: "paste", text: W.answer, what: W.what, code: W.code };
-    else {
-      if (!aiState().configured) { toast("Подключите нейросеть — или «Спросить свой чат» и вставьте ответ", { warn: true }); return; }
+    if (W.src === "manual") d = { ...ctx(), source: "manual", files: W.files };
+    else if (W.src === "chat" || W.src === "chattext") {
+      if (!W.paste.trim()) { toast("Вставьте ответ чата — шаг 3"); document.getElementById("pasteText")?.focus(); return; }
+      d = { ...ctx(), source: "paste", text: W.paste, lang: W.lang, files: W.files, what: W.what, code: W.code };
+    } else {
+      if (!aiState().configured) { toast("Подключите нейросеть — или выберите «Свой чат»", { warn: true }); return; }
       d = { ...ctx(), source: "ai", files: W.files, material: W.material, what: W.what, code: W.code };
     }
     create.disabled = true;
     try {
       const r = await call({ cmd: "wizard_create", ...d });
-      Object.assign(W, { topic: "", files: [], material: "", answer: "", paste: "", slides: "" });
-      if (r && r.job) { topic.value = ""; drawPanel(); jobs.el.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+      Object.assign(W, { topic: "", files: [], material: "", paste: "" });
+      if (r && r.job) { topic.value = ""; mat.value = ""; filesChanged(); jobs.el.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
     } catch (e) { fail(e); } finally { create.disabled = false; }
   } });
   create.id = "createLesson";
   const back = btn("Назад", { kind: "ghost", onClick: () => go("#/new") });
   back.id = "wizBack";
   box.append(h("div", { class: "wrap wwrap" }, stepper(2), h("h1", null, "Тема и текст"), planLine,
-    h("div", { class: "wfields" + (plan ? "" : " four") }, ...fields),
-    h("h2", { class: "wh2" }, "Откуда взять текст этапов?"), cards, panel, jobs.el,
+    h("div", { class: "wfields" + (plan ? "" : " four") }, ...fields), matBox,
+    h("h2", { class: "wh2" }, "Кто напишет текст урока?"), cards, panel, jobs.el,
     foot(back, h("span", { class: "spacer" }), create)));
   topic.focus({ preventScroll: true });               // поле темы — в фокусе сразу
   return {
     update: () => { if (W.src === "ai" && JSON.stringify(aiState()) !== aiSig) drawPanel(); },
-    onDrop: (paths) => {
-      if (W.src !== "ai") { W.src = "ai"; cards.querySelectorAll(".wsrc").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.src === "ai"))); }
-      for (const p of paths) if (!W.files.includes(p)) W.files.push(p);
-      drawPanel();
-    },
+    onDrop: (paths) => addFiles(paths),
     destroy: () => { clearTimeout(pasteTimer); jobs.destroy(); },
   };
 }
@@ -384,7 +423,8 @@ export function wizardView(root, r) {
     if (cur && cur.destroy) cur.destroy();
     clear(box);
     const step = r2.parts[1] || "";
-    if (step === "text" && ["ai", "paste", "manual"].includes(r2.query.src)) W.src = r2.query.src;   // «Импорт → Ответ нейросети»
+    const src = r2.query.src === "paste" ? "chat" : r2.query.src;           // «Импорт → Ответ нейросети» (и старый адрес)
+    if (step === "text" && SOURCES.includes(src)) W.src = src;
     cur = step === "plan" ? planEditor(box) : step === "text" ? step2(box, r2.query.plan || "") : step1(box);
   };
   show(r);

@@ -262,8 +262,10 @@ class AppCommands(QObject):
         QGuiApplication.clipboard().setText(text)
         names = ", ".join(Path(p).name for p in files)
         if text_mode and files:
-            msg = (f"Задание скопировано вместе с текстом файлов ({len(text):,} знаков) — прикладывать ничего не нужно. "
-                   "Вставьте его в свой чат, ответ — в поле ниже.").replace(",", " ")
+            n = len(text)
+            size = f"{n:,}".replace(",", "\u00a0") + " " + wizard._plural(n, "знак", "знака", "знаков")
+            msg = (f"Задание скопировано вместе с текстом файлов ({size}) — прикладывать ничего не нужно. "
+                   "Вставьте его в свой чат, ответ — в поле ниже.")
         elif files:
             msg = f"Задание скопировано. Вставьте его в свой чат и приложите файлы: {names}. Ответ чата — в поле ниже."
         else:
